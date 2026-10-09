@@ -24,7 +24,7 @@ ip route add 10.10.3.0/24 via 10.10.1.1 dev $IF_A
 
 # 5. Security (A7: Reverse-Path Filtering)
 # Relax rp_filter from 1 to 2 so the client does not drop server replies arriving on Link D
-sysctl -w net.ipv4.conf.all.rp_filter=2
-sysctl -w net.ipv4.conf.default.rp_filter=2
-sysctl -w net.ipv4.conf.$IF_A.rp_filter=2
+# sysctl -w net.ipv4.conf.all.rp_filter=2
+# sysctl -w net.ipv4.conf.default.rp_filter=2
+# sysctl -w net.ipv4.conf.$IF_A.rp_filter=2
 sysctl -w net.ipv4.conf.$IF_D.rp_filter=2

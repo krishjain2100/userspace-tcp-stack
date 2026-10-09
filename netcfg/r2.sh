@@ -30,8 +30,8 @@ ip route add 10.10.1.10/32 via 10.10.4.2 dev $IF_D
 # 5. Security / Reverse-Path Filtering (A7)
 # Forward packets from the client arrive on LAN B, but the route back points out Link D.
 # Strict filtering would drop these. We must relax it to 2.
-sysctl -w net.ipv4.conf.all.rp_filter=2
-sysctl -w net.ipv4.conf.default.rp_filter=2
+# sysctl -w net.ipv4.conf.all.rp_filter=2
+# sysctl -w net.ipv4.conf.default.rp_filter=2
 sysctl -w net.ipv4.conf.$IF_B.rp_filter=2
-sysctl -w net.ipv4.conf.$IF_C.rp_filter=2
-sysctl -w net.ipv4.conf.$IF_D.rp_filter=2
+# sysctl -w net.ipv4.conf.$IF_C.rp_filter=2
+# sysctl -w net.ipv4.conf.$IF_D.rp_filter=2
