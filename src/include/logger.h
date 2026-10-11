@@ -1,10 +1,8 @@
-#ifndef LOGGER_H
-#define LOGGER_H
-
+#pragma once
 #include <string>
 #include <fstream>
 #include <cstdint>
-#include "protocols.h"
+#include "../include/protocols.h"
 
 class Logger {
 private:
@@ -27,5 +25,3 @@ public:
 
 // Global instance accessible anywhere in the program
 extern Logger packet_logger;
-
-#endif // LOGGER_H

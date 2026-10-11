@@ -1,6 +1,4 @@
-#ifndef RECEIVE_BUFFER_H
-#define RECEIVE_BUFFER_H
-
+#pragma once
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -32,5 +30,3 @@ public:
     // HTTP layer calls this to pull ready data (and empties the queue)
     std::vector<uint8_t> pull_ready_data();
 };
-
-#endif // RECEIVE_BUFFER_H

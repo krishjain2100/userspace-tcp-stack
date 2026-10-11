@@ -1,6 +1,4 @@
-#ifndef SEND_BUFFER_H
-#define SEND_BUFFER_H
-
+#pragma once
 #include <cstdint>
 #include <deque>
 #include <chrono>
@@ -64,5 +62,3 @@ public:
     bool has_unacked_data() const { return send_una != send_nxt; }
     bool is_empty() const { return data_buffer.empty() && !has_unacked_data(); }
 };
-
-#endif // SEND_BUFFER_H

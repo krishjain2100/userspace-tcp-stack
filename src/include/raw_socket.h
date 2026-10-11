@@ -1,6 +1,4 @@
-#ifndef RAW_SOCKET_H
-#define RAW_SOCKET_H
-
+#pragma once
 #include <string>
 #include <cstdint>
 #include <cstddef>
@@ -25,5 +23,3 @@ public:
     // Receives raw bytes from the network and populates the source IP string
     ssize_t receive_packet(void* buffer, size_t max_length, std::string& src_ip);
 };
-
-#endif // RAW_SOCKET_H

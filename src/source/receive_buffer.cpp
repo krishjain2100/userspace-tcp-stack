@@ -1,4 +1,4 @@
-#include "receive_buffer.h"
+#include "../include/receive_buffer.h"
 
 ReceiveBuffer::ReceiveBuffer() : rcv_nxt(0) {}
 

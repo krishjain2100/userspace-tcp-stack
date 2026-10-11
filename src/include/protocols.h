@@ -1,6 +1,4 @@
-#ifndef PROTOCOLS_H
-#define PROTOCOLS_H
-
+#pragma once
 #include <cstdint> // Provides exact-width integers (uint8_t, uint16_t, uint32_t)
 
 /* 
@@ -74,5 +72,3 @@ struct tcp_pseudo_header {
     uint8_t  protocol;      // Always 6 (TCP)
     uint16_t tcp_length;    // Length of the TCP Header + TCP Options + Data Payload
 } PACKED;
-
-#endif // PROTOCOLS_H

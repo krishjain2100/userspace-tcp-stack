@@ -12,9 +12,9 @@
 #include <sys/socket.h>  
 #include <arpa/inet.h>   
 
-#include "raw_socket.h"
-#include "tcp_connection.h"
-#include "logger.h"
+#include "../include/raw_socket.h"
+#include "../include/tcp_connection.h"
+#include "../include/logger.h"
 
 struct ParsedUrl {
     std::string raw_host; 

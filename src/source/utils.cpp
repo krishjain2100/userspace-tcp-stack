@@ -1,4 +1,4 @@
-#include "utils.h"
+#include "../include/utils.h"
 
 uint16_t calculate_checksum(const void* data, size_t length) {
     // Cast the generic data pointer to a 16-bit integer pointer so we can step through 2 bytes at a time.

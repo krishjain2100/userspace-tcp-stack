@@ -10,9 +10,9 @@
 #include <algorithm>
 #include <cctype> 
 
-#include "raw_socket.h"
-#include "tcp_connection.h"
-#include "logger.h"
+#include "../include/raw_socket.h"
+#include "../include/tcp_connection.h"
+#include "../include/logger.h"
 
 std::string get_content_type(const std::string& path) {
     size_t slash_pos = path.find_last_of('/');

@@ -1,6 +1,4 @@
-#ifndef UTILS_H
-#define UTILS_H
-
+#pragma once
 #include <cstdint>
 #include <cstddef> // For size_t
 
@@ -10,5 +8,3 @@
  * a TCP header, or a raw memory buffer without complaining about types.
  */
 uint16_t calculate_checksum(const void* data, size_t length);
-
-#endif // UTILS_H

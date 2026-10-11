@@ -1,6 +1,4 @@
-#ifndef TCP_CONNECTION_H
-#define TCP_CONNECTION_H
-
+#pragma once
 #include <cstdint>
 #include <string>
 #include <chrono>
@@ -82,5 +80,3 @@ public:
 
     TcpState get_state() const { return state; }
 };
-
-#endif // TCP_CONNECTION_H
