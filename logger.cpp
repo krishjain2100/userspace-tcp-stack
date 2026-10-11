@@ -15,7 +15,8 @@ Logger::~Logger() {
 }
 
 void Logger::open(const std::string& filename) {
-    log_file.open(filename, std::ios::out | std::ios::app);
+    // FIX 6: Use std::ios::trunc to prevent log pollution between test runs
+    log_file.open(filename, std::ios::out | std::ios::trunc);
     if (log_file.is_open()) {
         active = true;
     } else {
@@ -49,7 +50,6 @@ void Logger::log_packet(bool is_send, uint32_t src_ip, uint16_t src_port,
              << "len=" << payload_len << " "
              << "mss=";
              
-    // Handle the MSS value or print '-' if absent[cite: 6]
     if (mss_opt >= 0) {
         log_file << mss_opt;
     } else {
@@ -57,7 +57,5 @@ void Logger::log_packet(bool is_send, uint32_t src_ip, uint16_t src_port,
     }
     
     log_file << "\n";
-    
-    // Requirement 2.6: Flush the log after every line[cite: 6]
     log_file.flush(); 
 }

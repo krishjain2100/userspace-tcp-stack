@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <chrono>
 #include <algorithm>
+#include <cctype> 
 
 #include "raw_socket.h"
 #include "tcp_connection.h"
@@ -17,7 +18,6 @@ std::string get_content_type(const std::string& path) {
     size_t slash_pos = path.find_last_of('/');
     size_t dot_pos = path.find_last_of('.');
     
-    // If there is no dot, OR the dot is inside a folder name (like /v1.2/file)
     if (dot_pos == std::string::npos || (slash_pos != std::string::npos && dot_pos < slash_pos)) {
         return "application/octet-stream";
     }
@@ -46,7 +46,9 @@ int main(int argc, char* argv[]) {
         std::string arg = argv[i];
         if (arg == "-p" && i + 1 < argc) {
             try { 
-                port = std::stoi(argv[++i]); 
+                int p = std::stoi(argv[++i]); 
+                if (p <= 0 || p > 65535) return 2;
+                port = static_cast<uint16_t>(p);
             } catch (...) { 
                 std::cerr << "Invalid port argument.\n"; return 2; 
             }
@@ -102,6 +104,7 @@ int main(int argc, char* argv[]) {
             }
 
             bool is_connected = (connection.get_state() == TcpState::ESTABLISHED || 
+                                 connection.get_state() == TcpState::CLOSE_WAIT || 
                                  connection.get_state() == TcpState::FIN_WAIT_1 || 
                                  connection.get_state() == TcpState::FIN_WAIT_2 || 
                                  connection.get_state() == TcpState::LAST_ACK);
@@ -119,113 +122,125 @@ int main(int argc, char* argv[]) {
                     http_buffer.insert(http_buffer.end(), new_data.begin(), new_data.end());
                 }
 
-                std::string current_str(http_buffer.begin(), http_buffer.end());
-                size_t header_end = current_str.find("\r\n\r\n");
+                // THE FIX: Enforce 16KB max request-head limit so attackers cannot endlessly fill your RAM.
+                if (http_buffer.size() > 16384) {
+                    std::cerr << "Request head too large. Dropping.\n";
+                    connection.disconnect();
+                    continue;
+                }
 
-                if (header_end != std::string::npos) {
-                    std::string request_line = current_str.substr(0, current_str.find("\r\n"));
-                    std::string method, target, version;
-                    
-                    std::string response_headers;
-                    std::vector<uint8_t> response_body;
-                    int status_code = 200;
-                    std::string status_msg = "OK";
-                    std::string final_filepath = "";
+                // THE FIX: Wrap the entire parsing block in a try/catch so massive files (bad_alloc) drop safely instead of crashing.
+                try {
+                    std::string current_str(http_buffer.begin(), http_buffer.end());
+                    size_t header_end = current_str.find("\r\n\r\n");
 
-                    // BUG 6 FIX: Strict single-space parsing (Exactly 3 parts)
-                    size_t space1 = request_line.find(' ');
-                    size_t space2 = (space1 != std::string::npos) ? request_line.find(' ', space1 + 1) : std::string::npos;
-                    size_t space3 = (space2 != std::string::npos) ? request_line.find(' ', space2 + 1) : std::string::npos;
+                    if (header_end != std::string::npos) {
+                        std::string request_line = current_str.substr(0, current_str.find("\r\n"));
+                        std::string method, target, version;
+                        
+                        std::string response_headers;
+                        std::vector<uint8_t> response_body;
+                        size_t content_len_val = 0;
+                        int status_code = 200;
+                        std::string status_msg = "OK";
+                        std::string final_filepath = "";
 
-                    // Check 1: Malformed Request Line (Spaces, Target, and Version format)
-                    if (space1 == std::string::npos || space2 == std::string::npos || space3 != std::string::npos) {
-                        status_code = 400; status_msg = "Bad Request";
-                    } else {
-                        method = request_line.substr(0, space1);
-                        target = request_line.substr(space1 + 1, space2 - space1 - 1);
-                        version = request_line.substr(space2 + 1);
-                        final_filepath = target;
+                        size_t space1 = request_line.find(' ');
+                        size_t space2 = (space1 != std::string::npos) ? request_line.find(' ', space1 + 1) : std::string::npos;
+                        size_t space3 = (space2 != std::string::npos) ? request_line.find(' ', space2 + 1) : std::string::npos;
 
-                        if (target.empty() || target[0] != '/' || 
-                            version.length() < 8 || version.substr(0, 5) != "HTTP/") {
+                        if (space1 == std::string::npos || space2 == std::string::npos || space3 != std::string::npos) {
                             status_code = 400; status_msg = "Bad Request";
-                        }
-                        // Check 2: Unsupported Method
-                        else if (method != "GET" && method != "HEAD") {
-                            status_code = 501; status_msg = "Not Implemented";
-                        }
-                        else {
-                            // FIX 5b: Strip query string FIRST before checking for ".."
-                            size_t query_pos = target.find('?');
-                            if (query_pos != std::string::npos) {
-                                target = target.substr(0, query_pos);
+                        } else {
+                            method = request_line.substr(0, space1);
+                            target = request_line.substr(space1 + 1, space2 - space1 - 1);
+                            version = request_line.substr(space2 + 1);
+                            final_filepath = target;
+
+                            if (method.empty() || target.empty() || target[0] != '/' || 
+                                version.length() != 8 || version.substr(0, 5) != "HTTP/" ||
+                                !isdigit(version[5]) || version[6] != '.' || !isdigit(version[7])) {
+                                status_code = 400; status_msg = "Bad Request";
                             }
-
-                            // FIX 5a: Exact Segment ".." Check (Allows legal names like "a..b.txt")
-                            if (target == ".." || target.find("/../") != std::string::npos ||
-                                target.find("../") == 0 ||
-                                (target.length() >= 3 && target.substr(target.length() - 3) == "/..")) {
-                                status_code = 403; status_msg = "Forbidden";
-                            } 
+                            else if (method != "GET" && method != "HEAD") {
+                                status_code = 501; status_msg = "Not Implemented";
+                            }
                             else {
-                                // Map to docroot
-                                std::string filepath = docroot + target;
-                                
-                                struct stat path_stat;
-                                stat(filepath.c_str(), &path_stat);
-                                
-                                // If it's a directory or ends in '/', append index.html
-                                if (S_ISDIR(path_stat.st_mode) || filepath.back() == '/') {
-                                    if (filepath.back() != '/') filepath += "/";
-                                    filepath += "index.html";
+                                size_t query_pos = target.find('?');
+                                if (query_pos != std::string::npos) {
+                                    target = target.substr(0, query_pos);
                                 }
-                                
-                                final_filepath = filepath; // FIX 3: Save actual mapped file for Content-Type
 
-                                // Check 4: File Exists
-                                std::ifstream file(filepath, std::ios::binary);
-                                if (!file.is_open()) {
-                                    status_code = 404; status_msg = "Not Found";
-                                } else {
-                                    // Check 5: 200 OK
-                                    if (method == "GET") {
-                                        response_body = std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
+                                if (target == ".." || target.find("/../") != std::string::npos ||
+                                    target.find("../") == 0 ||
+                                    (target.length() >= 3 && target.substr(target.length() - 3) == "/..")) {
+                                    status_code = 403; status_msg = "Forbidden";
+                                } 
+                                else {
+                                    std::string filepath = docroot + target;
+                                    struct stat path_stat;
+                                    
+                                    if (stat(filepath.c_str(), &path_stat) != 0) {
+                                        status_code = 404; status_msg = "Not Found";
                                     } else {
-                                        // HEAD method leaves body empty, but needs the length calculation
-                                        file.seekg(0, std::ios::end);
-                                        size_t file_size = file.tellg();
-                                        response_body.resize(file_size); 
+                                        if (S_ISDIR(path_stat.st_mode) || filepath.back() == '/') {
+                                            if (filepath.back() != '/') filepath += "/";
+                                            filepath += "index.html";
+                                            if (stat(filepath.c_str(), &path_stat) != 0) {
+                                                status_code = 404; status_msg = "Not Found";
+                                            }
+                                        }
+                                        
+                                        final_filepath = filepath; 
+
+                                        if (status_code == 200) {
+                                            if (!S_ISREG(path_stat.st_mode)) {
+                                                status_code = 404; status_msg = "Not Found";
+                                            } else {
+                                                if (method == "GET") {
+                                                    std::ifstream file(filepath, std::ios::binary);
+                                                    if (!file.is_open()) {
+                                                        status_code = 404; status_msg = "Not Found";
+                                                    } else {
+                                                        response_body = std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
+                                                    }
+                                                }
+                                                content_len_val = path_stat.st_size;
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        if (status_code != 200) {
+                            std::string error_html = "<html><body><h1>" + std::to_string(status_code) + " " + status_msg + "</h1></body></html>";
+                            if (method != "HEAD") {
+                                response_body = std::vector<uint8_t>(error_html.begin(), error_html.end());
+                            }
+                            content_len_val = error_html.length();
+                        }
+
+                        response_headers = "HTTP/1.1 " + std::to_string(status_code) + " " + status_msg + "\r\n"
+                                           "Content-Length: " + std::to_string(content_len_val) + "\r\n"
+                                           "Content-Type: " + (status_code == 200 ? get_content_type(final_filepath) : "text/html") + "\r\n"
+                                           "Connection: close\r\n\r\n";
+
+                        std::vector<uint8_t> full_response(response_headers.begin(), response_headers.end());
+                        
+                        if (method != "HEAD") {
+                            full_response.insert(full_response.end(), response_body.begin(), response_body.end());
+                        }
+
+                        connection.send_data(full_response.data(), full_response.size());
+                        http_response_sent = true;
+                        
+                        std::cerr << "Served HTTP " << status_code << ". Initiating teardown.\n";
+                        connection.disconnect(); 
                     }
-
-                    // Build Error Body if not 200
-                    if (status_code != 200) {
-                        std::string error_html = "<html><body><h1>" + std::to_string(status_code) + " " + status_msg + "</h1></body></html>";
-                        response_body = std::vector<uint8_t>(error_html.begin(), error_html.end());
-                    }
-
-                    // Build Headers (using final_filepath for Content-Type)
-                    response_headers = "HTTP/1.1 " + std::to_string(status_code) + " " + status_msg + "\r\n"
-                                       "Content-Length: " + std::to_string(response_body.size()) + "\r\n"
-                                       "Content-Type: " + (status_code == 200 ? get_content_type(final_filepath) : "text/html") + "\r\n"
-                                       "Connection: close\r\n\r\n";
-
-                    // Merge and Send
-                    std::vector<uint8_t> full_response(response_headers.begin(), response_headers.end());
-                    
-                    // FIX 4: HEAD method NEVER gets a body, even on errors
-                    if (method != "HEAD") {
-                        full_response.insert(full_response.end(), response_body.begin(), response_body.end());
-                    }
-
-                    connection.send_data(full_response.data(), full_response.size());
-                    http_response_sent = true;
-                    
-                    std::cerr << "Served HTTP " << status_code << ". Initiating teardown.\n";
-                    connection.disconnect(); 
+                } catch (...) {
+                    std::cerr << "Server caught memory allocation/processing exception. Dropping client.\n";
+                    connection.disconnect();
                 }
             }
         }

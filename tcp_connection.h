@@ -17,17 +17,19 @@ enum class TcpState {
     SYN_SENT,     // Client sent SYN, waiting for SYN-ACK
     SYN_RCVD,     // Server received SYN, sent SYN-ACK, waiting for ACK
     ESTABLISHED,  // Handshake complete, ready for data
+    CLOSE_WAIT,   // Peer sent FIN (half-close), but we are still sending data
     FIN_WAIT_1,   // We sent a FIN, waiting for them to ACK it
     FIN_WAIT_2,   // They ACKed our FIN, now waiting for their FIN
-    LAST_ACK      // Waiting for final teardown acknowledgment
+    CLOSING,      // Simultaneous close: we both sent FINs at the same time
+    LAST_ACK      // We sent our FIN during CLOSE_WAIT, waiting for final ACK
 };
 
 class TcpConnection {
 private:
-    RawSocket& socket; // Reference to our Phase 2 socket engine
+    RawSocket& socket; 
     TcpState state;
 
-    // --- The 4-Tuple (Requirement T5: Connection Filtering) ---
+    // --- The 4-Tuple ---
     std::string src_ip_str;
     uint32_t    src_ip_raw;
     uint16_t    src_port;
@@ -45,19 +47,16 @@ private:
     uint16_t peer_mss; 
     uint16_t ip_id;    
 
-    // --- Handshake Timers (Requirement T7) ---
+    // --- Handshake Timers ---
     std::chrono::steady_clock::time_point handshake_start_time;
     std::chrono::steady_clock::time_point last_packet_sent_time;
     uint8_t last_flags_sent; 
 
-    // --- Phase 4: Data Buffers (Requirements T10, T11, T12, T14) ---
+    // --- Phase 4: Data Buffers ---
     ReceiveBuffer recv_buf;
     SendBuffer send_buf;
 
-    // Internal helper to generate the Initial Sequence Number (T6)
     uint32_t generate_isn();
-
-    // Sends buffered data if the congestion/peer window allows it
     void flush_send_buffer();
 
     bool disconnect_pending = false;
@@ -72,10 +71,7 @@ public:
 
     void parse_packet(const uint8_t* buffer, size_t length);
 
-    // Standard control packet builder (wraps the explicit one using internal state)
     void build_and_send_packet(uint8_t flags, const uint8_t* payload = nullptr, size_t payload_len = 0);
-    
-    // Explicit data packet builder (allows sliding windows to override seq/ack numbers)
     void build_and_send_packet_explicit(uint8_t flags, uint32_t seq, uint32_t ack, const uint8_t* payload = nullptr, size_t payload_len = 0);
 
     void check_timeouts();
