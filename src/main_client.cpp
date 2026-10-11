@@ -7,9 +7,10 @@
 #include <unistd.h>
 #include <random>
 #include <chrono>
+#include <algorithm>     
 #include <netdb.h>       
 #include <sys/socket.h>  
-#include <arpa/inet.h>   // FIX 9: Explicitly included
+#include <arpa/inet.h>   
 
 #include "raw_socket.h"
 #include "tcp_connection.h"
@@ -26,7 +27,7 @@ std::string resolve_hostname(const std::string& hostname) {
     struct addrinfo hints = {}, *res;
     hints.ai_family = AF_INET; 
     if (getaddrinfo(hostname.c_str(), nullptr, &hints, &res) != 0) {
-        exit(2); // DNS failure requires exit 2
+        exit(2); 
     }
     struct sockaddr_in* addr = (struct sockaddr_in*)res->ai_addr;
     char ip_str[INET_ADDRSTRLEN];
@@ -69,8 +70,8 @@ int main(int argc, char* argv[]) {
     if (!log_file.empty()) packet_logger.open(log_file);
 
     ParsedUrl target = {"", "", 80, "/"};
-    // FIX 5: Robust Regex (Case insensitive HTTP, handles missing slashes for query params)
-    std::regex url_regex(R"(^https?://([^:/]+)(?::(\d+))?(.*)$)", std::regex_constants::icase);
+    // FIX: Removed 's?' to reject https URLs with exit 2
+    std::regex url_regex(R"(^http://([^:/?]+)(?::(\d+))?(.*)$)", std::regex_constants::icase);
     std::smatch match;
 
     if (std::regex_match(url, match, url_regex)) {
@@ -81,7 +82,6 @@ int main(int argc, char* argv[]) {
         if (match[2].matched) {
             try { 
                 int p = std::stoi(match[2].str()); 
-                // FIX 3: Strict port bounds checking
                 if (p <= 0 || p > 65535) return 2;
                 target.port = p;
             } catch (...) { return 2; }
@@ -99,7 +99,6 @@ int main(int argc, char* argv[]) {
     }
 
     std::string client_ip = get_local_ip_for_target(target.ip, target.port);
-    
     std::random_device rd;
     std::mt19937 gen(rd());
     std::uniform_int_distribution<uint16_t> port_dist(61000, 65535);
@@ -114,6 +113,7 @@ int main(int argc, char* argv[]) {
     bool http_request_sent = false;
     bool http_headers_parsed = false;
     bool http_transfer_complete = false;
+    bool handshake_finished = false; 
     
     int http_status_code = 0;
     size_t content_length = 0;
@@ -145,6 +145,11 @@ int main(int argc, char* argv[]) {
 
         connection.check_timeouts();
 
+        if (connection.get_state() == TcpState::ESTABLISHED && !handshake_finished) {
+            last_receive_time = std::chrono::steady_clock::now();
+            handshake_finished = true;
+        }
+
         bool is_connected = (connection.get_state() == TcpState::ESTABLISHED || 
                              connection.get_state() == TcpState::CLOSE_WAIT || 
                              connection.get_state() == TcpState::FIN_WAIT_1 || 
@@ -162,10 +167,8 @@ int main(int argc, char* argv[]) {
                 std::string request = "GET " + target.path + " HTTP/1.1\r\n"
                                       "Host: " + target.raw_host + "\r\n"
                                       "Connection: close\r\n\r\n"; 
-                
                 connection.send_data(reinterpret_cast<const uint8_t*>(request.data()), request.size());
                 http_request_sent = true;
-                // FIX 1: Reset the 10-second timer to not penalize the HTTP read for handshake delays
                 last_receive_time = std::chrono::steady_clock::now();
             }
             
@@ -175,29 +178,26 @@ int main(int argc, char* argv[]) {
                 last_receive_time = std::chrono::steady_clock::now(); 
             }
 
-            // FIX 4: If the server closed early before sending all data, exit immediately
-            if (!http_transfer_complete && (connection.get_state() == TcpState::CLOSE_WAIT)) {
-                if (has_content_length && content_length > 0) return 2;
-                if (is_chunked) return 2;
-            }
-
             if (!http_headers_parsed && !http_buffer.empty()) {
                 std::string current_str(http_buffer.begin(), http_buffer.end());
                 size_t header_end = current_str.find("\r\n\r\n");
 
                 if (header_end != std::string::npos) {
                     std::string headers = current_str.substr(0, header_end);
-                    
                     std::string status_line = headers.substr(0, headers.find("\r\n"));
-                    std::cerr << status_line << "\n"; // The only required stderr output
+                    
+                    std::cerr << status_line << "\n"; 
                     
                     std::smatch status_match;
-                    if (std::regex_search(headers, status_match, std::regex(R"(HTTP/1\.[01]\s+(\d{3}))"))) {
+                    // FIX: Anchor status line regex to the start of the string
+                    if (std::regex_search(status_line, status_match, std::regex(R"(^HTTP/1\.[01]\s+(\d{3}))"))) {
                         try { http_status_code = std::stoi(status_match[1].str()); } 
                         catch (...) { return 2; }
+                    } else {
+                        return 2; 
                     }
 
-                    if (std::regex_search(headers, std::regex(R"((?:^|\r\n)Transfer-Encoding:\s*chunked)", std::regex_constants::icase))) {
+                    if (std::regex_search(headers, std::regex(R"((?:^|\r\n)Transfer-Encoding:[^\r\n]*chunked)", std::regex_constants::icase))) {
                         is_chunked = true;
                     }
                     else {
@@ -211,12 +211,9 @@ int main(int argc, char* argv[]) {
                         } 
                     }
 
-                    // FIX 6: Malformed status line check
                     if (http_status_code == 0) return 2;
-
                     if (!out_file.empty()) {
                         output_file.open(out_file, std::ios::binary);
-                        // FIX 4: Exit 2 immediately if the output file fails to open
                         if (!output_file.is_open()) return 2;
                     }
                     
@@ -232,7 +229,6 @@ int main(int argc, char* argv[]) {
             if (http_headers_parsed && !http_transfer_complete) {
                 if (is_chunked) {
                     while (true) {
-                        // FIX 7: O(N) chunk parsing using vector iterators instead of full string copies
                         auto crlf_it = std::search(http_buffer.begin(), http_buffer.end(), crlf.begin(), crlf.end());
                         if (crlf_it == http_buffer.end()) break; 
 
@@ -249,16 +245,15 @@ int main(int argc, char* argv[]) {
                             break; 
                         }
 
-                        if (http_buffer.size() >= crlf_pos + 2 + chunk_size + 2) {
-                            if (!out_file.empty()) {
-                                output_file.write(reinterpret_cast<const char*>(http_buffer.data() + crlf_pos + 2), chunk_size);
-                            } else {
-                                std::cout.write(reinterpret_cast<const char*>(http_buffer.data() + crlf_pos + 2), chunk_size);
-                            }
-                            http_buffer.erase(http_buffer.begin(), http_buffer.begin() + crlf_pos + 2 + chunk_size + 2);
+                        // FIX: Ensure chunk size doesn't exceed current buffer to prevent out of bounds
+                        if (crlf_pos + 2 + chunk_size + 2 > http_buffer.size()) break;
+
+                        if (!out_file.empty()) {
+                            output_file.write(reinterpret_cast<const char*>(http_buffer.data() + crlf_pos + 2), chunk_size);
                         } else {
-                            break; 
+                            std::cout.write(reinterpret_cast<const char*>(http_buffer.data() + crlf_pos + 2), chunk_size);
                         }
+                        http_buffer.erase(http_buffer.begin(), http_buffer.begin() + crlf_pos + 2 + chunk_size + 2);
                     }
                 }
                 else if (has_content_length) {
@@ -290,6 +285,12 @@ int main(int argc, char* argv[]) {
                     }
                 }
             }
+
+            // FIX: Moved the early close check strictly BELOW the parsing logic so trailing data isn't dropped!
+            if (!http_transfer_complete && (connection.get_state() == TcpState::CLOSE_WAIT) && http_buffer.empty()) {
+                if (has_content_length && content_length > 0) return 2;
+                if (is_chunked) return 2;
+            }
             
             if (http_transfer_complete) {
                 if (output_file.is_open()) output_file.close();
@@ -300,11 +301,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (!http_transfer_complete) {
-        return 2; 
-    } else if (http_status_code >= 200 && http_status_code < 300) {
-        return 0; 
-    } else {
-        return 1; 
-    }
+    if (!http_transfer_complete) return 2; 
+    else if (http_status_code >= 200 && http_status_code < 300) return 0; 
+    else return 1; 
 }

@@ -1,17 +1,16 @@
 CXX = g++
 CXXFLAGS = -std=c++17 -O2 -Wall
 
-# List all your shared TCP engine files here
-# (Remove utils.cpp if your checksum function is inside another file)
-CORE_SRC = tcp_connection.cpp send_buffer.cpp receive_buffer.cpp raw_socket.cpp logger.cpp utils.cpp
+# Point to the source files inside the src/ directory
+CORE_SRC = src/tcp_connection.cpp src/send_buffer.cpp src/receive_buffer.cpp src/raw_socket.cpp src/logger.cpp src/utils.cpp
 
-all: server client
+all: client_app server_app
 
-server: main_server.cpp $(CORE_SRC)
-	$(CXX) $(CXXFLAGS) main_server.cpp $(CORE_SRC) -o server
+server_app: src/main_server.cpp $(CORE_SRC)
+	$(CXX) $(CXXFLAGS) src/main_server.cpp $(CORE_SRC) -o server_app
 
-client: main_client.cpp $(CORE_SRC)
-	$(CXX) $(CXXFLAGS) main_client.cpp $(CORE_SRC) -o client
+client_app: src/main_client.cpp $(CORE_SRC)
+	$(CXX) $(CXXFLAGS) src/main_client.cpp $(CORE_SRC) -o client_app
 
 clean:
-	rm -f server client *.log downloaded_file.*
+	rm -f server_app client_app *.log downloaded_file.* output.html
