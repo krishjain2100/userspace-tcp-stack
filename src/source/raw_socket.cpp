@@ -33,7 +33,7 @@ bool RawSocket::open_socket() {
 
     /*
      * CRITICAL REQUIREMENT: IP_HDRINCL
-     * This socket option explicitly tells the Linux kernel: "Do NOT prepend your own IPv4 header. 
+     * This socket option explicitly tells the Linux kernel: "Do NOT prepend your own IPv4 header.
      * I have already built the complete IPv4 header myself." Failing to set this breaks T1[cite: 17, 21].
      */
     int opt = 1;
@@ -45,8 +45,8 @@ bool RawSocket::open_socket() {
 
     /*
      * EDGE CASE PRECAUTION: Non-blocking I/O.
-     * Because we will use poll() in our main event loop later, we cannot allow recvfrom() 
-     * to "block" (freeze the program) if a packet gets lost. We set O_NONBLOCK so the OS 
+     * Because we will use poll() in our main event loop later, we cannot allow recvfrom()
+     * to "block" (freeze the program) if a packet gets lost. We set O_NONBLOCK so the OS
      * instantly returns control to our application if there is nothing to read.
      */
     int flags = fcntl(sock_fd, F_GETFL, 0);
@@ -61,8 +61,8 @@ ssize_t RawSocket::send_packet(const void* buffer, size_t length, const std::str
     struct sockaddr_in dest_addr;
     std::memset(&dest_addr, 0, sizeof(dest_addr));
     dest_addr.sin_family = AF_INET;
-    
-    // inet_pton (Presentation to Network) safely converts a human-readable string ("10.10.3.10") 
+
+    // inet_pton (Presentation to Network) safely converts a human-readable string ("10.10.3.10")
     // into a 32-bit Big-Endian integer for the network card.
     if (inet_pton(AF_INET, dest_ip.c_str(), &dest_addr.sin_addr) <= 0) {
         std::cerr << "Invalid destination IP format: " << dest_ip << "\n";
@@ -70,9 +70,9 @@ ssize_t RawSocket::send_packet(const void* buffer, size_t length, const std::str
     }
 
     // sendto() injects our fully formed buffer (IPv4 + TCP + Data) directly onto the wire.
-    ssize_t bytes_sent = sendto(sock_fd, buffer, length, 0, 
+    ssize_t bytes_sent = sendto(sock_fd, buffer, length, 0,
                                 (struct sockaddr*)&dest_addr, sizeof(dest_addr));
-    
+
     // We only print an error if it physically failed to send, ignoring EAGAIN which just means "try again".
     if (bytes_sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
         std::cerr << "Failed to send packet. Error: " << strerror(errno) << "\n";
@@ -85,11 +85,11 @@ ssize_t RawSocket::receive_packet(void* buffer, size_t max_length, std::string& 
     socklen_t addr_len = sizeof(src_addr);
 
     // recvfrom() grabs the raw bytes directly off the network interface.
-    ssize_t bytes_read = recvfrom(sock_fd, buffer, max_length, 0, 
+    ssize_t bytes_read = recvfrom(sock_fd, buffer, max_length, 0,
                                   (struct sockaddr*)&src_addr, &addr_len);
 
     if (bytes_read > 0) {
-        // inet_ntop (Network to Presentation) extracts the sender's IP from the kernel's 
+        // inet_ntop (Network to Presentation) extracts the sender's IP from the kernel's
         // sockaddr_in struct and converts it back into a readable C++ string for filtering.
         char ip_str[INET_ADDRSTRLEN];
         // Check if inet_ntop successfully returned the pointer

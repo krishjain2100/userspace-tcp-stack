@@ -17,9 +17,9 @@ public:
     void open(const std::string& filename);
 
     // Formats and writes the packet strictly to Section 2.6 rules
-    void log_packet(bool is_send, uint32_t src_ip, uint16_t src_port, 
+    void log_packet(bool is_send, uint32_t src_ip, uint16_t src_port,
                     uint32_t dst_ip, uint16_t dst_port,
-                    const ipv4_header* ip_hdr, const tcp_header* tcp_hdr, 
+                    const ipv4_header* ip_hdr, const tcp_header* tcp_hdr,
                     size_t payload_len, int mss_opt);
 };
 

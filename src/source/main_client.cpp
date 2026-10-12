@@ -7,17 +7,17 @@
 #include <unistd.h>
 #include <random>
 #include <chrono>
-#include <algorithm>     
-#include <netdb.h>       
-#include <sys/socket.h>  
-#include <arpa/inet.h>   
+#include <algorithm>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
 
 #include "../include/raw_socket.h"
 #include "../include/tcp_connection.h"
 #include "../include/logger.h"
 
 struct ParsedUrl {
-    std::string raw_host; 
+    std::string raw_host;
     std::string ip;
     uint16_t port;
     std::string path;
@@ -25,9 +25,9 @@ struct ParsedUrl {
 
 std::string resolve_hostname(const std::string& hostname) {
     struct addrinfo hints = {}, *res;
-    hints.ai_family = AF_INET; 
+    hints.ai_family = AF_INET;
     if (getaddrinfo(hostname.c_str(), nullptr, &hints, &res) != 0) {
-        exit(2); 
+        exit(2);
     }
     struct sockaddr_in* addr = (struct sockaddr_in*)res->ai_addr;
     char ip_str[INET_ADDRSTRLEN];
@@ -44,7 +44,7 @@ std::string get_local_ip_for_target(const std::string& target_ip, uint16_t targe
     serv.sin_port = htons(target_port);
     inet_pton(AF_INET, target_ip.c_str(), &serv.sin_addr);
     connect(sock, (const struct sockaddr*)&serv, sizeof(serv));
-    
+
     struct sockaddr_in name;
     socklen_t namelen = sizeof(name);
     getsockname(sock, (struct sockaddr*)&name, &namelen);
@@ -80,14 +80,14 @@ int main(int argc, char* argv[]) {
         target.ip = resolve_hostname(hostname);
 
         if (match[2].matched) {
-            try { 
-                int p = std::stoi(match[2].str()); 
+            try {
+                int p = std::stoi(match[2].str());
                 if (p <= 0 || p > 65535) return 2;
                 target.port = p;
             } catch (...) { return 2; }
-            target.raw_host += ":" + match[2].str(); 
+            target.raw_host += ":" + match[2].str();
         }
-        
+
         std::string path_str = match[3].str();
         if (path_str.empty() || path_str[0] != '/') {
             target.path = "/" + path_str;
@@ -104,7 +104,7 @@ int main(int argc, char* argv[]) {
     std::uniform_int_distribution<uint16_t> port_dist(61000, 65535);
     uint16_t client_port = port_dist(gen);
 
-    RawSocket raw_socket; 
+    RawSocket raw_socket;
     if (!raw_socket.open_socket()) return 2;
 
     TcpConnection connection(raw_socket, client_ip, client_port, target.ip, target.port);
@@ -113,13 +113,13 @@ int main(int argc, char* argv[]) {
     bool http_request_sent = false;
     bool http_headers_parsed = false;
     bool http_transfer_complete = false;
-    bool handshake_finished = false; 
-    
+    bool handshake_finished = false;
+
     int http_status_code = 0;
     size_t content_length = 0;
     bool is_chunked = false;
-    bool has_content_length = false; 
-    
+    bool has_content_length = false;
+
     std::vector<uint8_t> http_buffer;
     std::ofstream output_file;
 
@@ -132,9 +132,9 @@ int main(int argc, char* argv[]) {
     const std::vector<uint8_t> crlf = {'\r', '\n'};
 
     while (connection.get_state() != TcpState::CLOSED) {
-        
+
         int poll_res = poll(&pfd, 1, 10);
-        
+
         if (poll_res > 0 && (pfd.revents & POLLIN)) {
             std::string incoming_ip;
             int bytes_read = raw_socket.receive_packet(recv_buffer, sizeof(recv_buffer), incoming_ip);
@@ -150,32 +150,32 @@ int main(int argc, char* argv[]) {
             handshake_finished = true;
         }
 
-        bool is_connected = (connection.get_state() == TcpState::ESTABLISHED || 
-                             connection.get_state() == TcpState::CLOSE_WAIT || 
-                             connection.get_state() == TcpState::FIN_WAIT_1 || 
-                             connection.get_state() == TcpState::FIN_WAIT_2 || 
+        bool is_connected = (connection.get_state() == TcpState::ESTABLISHED ||
+                             connection.get_state() == TcpState::CLOSE_WAIT ||
+                             connection.get_state() == TcpState::FIN_WAIT_1 ||
+                             connection.get_state() == TcpState::FIN_WAIT_2 ||
                              connection.get_state() == TcpState::LAST_ACK);
 
         if (is_connected && !http_transfer_complete) {
 
             auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::seconds>(now - last_receive_time).count() >= 10) {
-                return 2; 
+                return 2;
             }
-            
+
             if (!http_request_sent) {
                 std::string request = "GET " + target.path + " HTTP/1.1\r\n"
                                       "Host: " + target.raw_host + "\r\n"
-                                      "Connection: close\r\n\r\n"; 
+                                      "Connection: close\r\n\r\n";
                 connection.send_data(reinterpret_cast<const uint8_t*>(request.data()), request.size());
                 http_request_sent = true;
                 last_receive_time = std::chrono::steady_clock::now();
             }
-            
+
             std::vector<uint8_t> new_data = connection.receive_data();
             if (!new_data.empty()) {
                 http_buffer.insert(http_buffer.end(), new_data.begin(), new_data.end());
-                last_receive_time = std::chrono::steady_clock::now(); 
+                last_receive_time = std::chrono::steady_clock::now();
             }
 
             if (!http_headers_parsed && !http_buffer.empty()) {
@@ -185,16 +185,16 @@ int main(int argc, char* argv[]) {
                 if (header_end != std::string::npos) {
                     std::string headers = current_str.substr(0, header_end);
                     std::string status_line = headers.substr(0, headers.find("\r\n"));
-                    
-                    std::cerr << status_line << "\n"; 
-                    
+
+                    std::cerr << status_line << "\n";
+
                     std::smatch status_match;
                     // FIX: Anchor status line regex to the start of the string
                     if (std::regex_search(status_line, status_match, std::regex(R"(^HTTP/1\.[01]\s+(\d{3}))"))) {
-                        try { http_status_code = std::stoi(status_match[1].str()); } 
+                        try { http_status_code = std::stoi(status_match[1].str()); }
                         catch (...) { return 2; }
                     } else {
-                        return 2; 
+                        return 2;
                     }
 
                     if (std::regex_search(headers, std::regex(R"((?:^|\r\n)Transfer-Encoding:[^\r\n]*chunked)", std::regex_constants::icase))) {
@@ -203,12 +203,12 @@ int main(int argc, char* argv[]) {
                     else {
                         std::smatch cl_match;
                         if (std::regex_search(headers, cl_match, std::regex(R"((?:^|\r\n)Content-Length:\s*(\d+))", std::regex_constants::icase))) {
-                            try { 
-                                content_length = std::stoull(cl_match[1].str()); 
+                            try {
+                                content_length = std::stoull(cl_match[1].str());
                                 has_content_length = true;
-                            } 
+                            }
                             catch (...) { return 2; }
-                        } 
+                        }
                     }
 
                     if (http_status_code == 0) return 2;
@@ -216,7 +216,7 @@ int main(int argc, char* argv[]) {
                         output_file.open(out_file, std::ios::binary);
                         if (!output_file.is_open()) return 2;
                     }
-                    
+
                     http_headers_parsed = true;
                     http_buffer.erase(http_buffer.begin(), http_buffer.begin() + header_end + 4);
 
@@ -230,19 +230,19 @@ int main(int argc, char* argv[]) {
                 if (is_chunked) {
                     while (true) {
                         auto crlf_it = std::search(http_buffer.begin(), http_buffer.end(), crlf.begin(), crlf.end());
-                        if (crlf_it == http_buffer.end()) break; 
+                        if (crlf_it == http_buffer.end()) break;
 
                         std::string hex_str(http_buffer.begin(), crlf_it);
                         size_t crlf_pos = std::distance(http_buffer.begin(), crlf_it);
 
                         size_t chunk_size;
-                        try { 
-                            chunk_size = std::stoull(hex_str, nullptr, 16); 
+                        try {
+                            chunk_size = std::stoull(hex_str, nullptr, 16);
                         } catch (...) { return 2; }
 
                         if (chunk_size == 0) {
                             http_transfer_complete = true;
-                            break; 
+                            break;
                         }
 
                         // FIX: Ensure chunk size doesn't exceed current buffer to prevent out of bounds
@@ -270,7 +270,7 @@ int main(int argc, char* argv[]) {
                     if (content_length == 0) {
                         http_transfer_complete = true;
                     }
-                } 
+                }
                 else {
                     if (!http_buffer.empty()) {
                         if (!out_file.empty()) {
@@ -291,17 +291,17 @@ int main(int argc, char* argv[]) {
                 if (has_content_length && content_length > 0) return 2;
                 if (is_chunked) return 2;
             }
-            
+
             if (http_transfer_complete) {
                 if (output_file.is_open()) output_file.close();
                 if (connection.get_state() == TcpState::ESTABLISHED || connection.get_state() == TcpState::CLOSE_WAIT) {
-                    connection.disconnect(); 
+                    connection.disconnect();
                 }
             }
         }
     }
 
-    if (!http_transfer_complete) return 2; 
-    else if (http_status_code >= 200 && http_status_code < 300) return 0; 
-    else return 1; 
+    if (!http_transfer_complete) return 2;
+    else if (http_status_code >= 200 && http_status_code < 300) return 0;
+    else return 1;
 }

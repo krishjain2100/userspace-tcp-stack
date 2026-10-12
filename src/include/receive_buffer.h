@@ -7,13 +7,13 @@
 class ReceiveBuffer {
 private:
     uint32_t rcv_nxt; // The exact sequence number we expect to receive next
-    
-    // T12 Requirement: Buffers out-of-order packets. 
+
+    // T12 Requirement: Buffers out-of-order packets.
     // std::map automatically sorts them by sequence number.
-    std::map<uint32_t, std::vector<uint8_t>> out_of_order_buf; 
-    
+    std::map<uint32_t, std::vector<uint8_t>> out_of_order_buf;
+
     // T11 Requirement: Data that is perfectly ordered and ready for the HTTP application
-    std::vector<uint8_t> in_order_data; 
+    std::vector<uint8_t> in_order_data;
 
 public:
     ReceiveBuffer();

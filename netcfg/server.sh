@@ -12,7 +12,7 @@ ip addr add 10.10.3.10/24 dev $IF_C
 sysctl -w net.ipv4.ip_forward=0
 
 # 3. Routing (A1 & A3)
-# The server only has one physical connection (LAN C). 
+# The server only has one physical connection (LAN C).
 # All traffic destined for LAN A (client) or LAN B must be handed to r2.
 ip route add 10.10.1.0/24 via 10.10.3.1 dev $IF_C
 ip route add 10.10.2.0/24 via 10.10.3.1 dev $IF_C

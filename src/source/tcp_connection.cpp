@@ -13,25 +13,25 @@ uint32_t TcpConnection::generate_isn() {
     return dis(gen);
 }
 
-TcpConnection::TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t s_port, 
+TcpConnection::TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t s_port,
                              const std::string& d_ip, uint16_t d_port)
-    : socket(sock), state(TcpState::CLOSED), 
-      src_ip_str(s_ip), src_port(s_port), 
+    : socket(sock), state(TcpState::CLOSED),
+      src_ip_str(s_ip), src_port(s_port),
       dest_ip_str(d_ip), dest_port(d_port),
-      peer_mss(536) { 
-    
+      peer_mss(536) {
+
     inet_pton(AF_INET, src_ip_str.c_str(), &src_ip_raw);
     inet_pton(AF_INET, dest_ip_str.c_str(), &dest_ip_raw);
 
     seq_num = generate_isn();
     ack_num = 0;
-    ip_id = generate_isn() & 0xFFFF; 
+    ip_id = generate_isn() & 0xFFFF;
 }
 
 void TcpConnection::connect() {
     state = TcpState::SYN_SENT;
     handshake_start_time = std::chrono::steady_clock::now();
-    build_and_send_packet(0x02); 
+    build_and_send_packet(0x02);
 }
 
 void TcpConnection::listen() {
@@ -41,18 +41,18 @@ void TcpConnection::listen() {
 void TcpConnection::disconnect() {
     if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT) {
         disconnect_pending = true;
-        
+
         if (send_buf.is_done()) {
-            disconnect_pending = false; 
+            disconnect_pending = false;
             seq_num = send_buf.get_send_nxt();
             ack_num = recv_buf.get_ack_num() + (state == TcpState::CLOSE_WAIT ? 1 : 0);
-            
+
             if (state == TcpState::ESTABLISHED) state = TcpState::FIN_WAIT_1;
             else if (state == TcpState::CLOSE_WAIT) state = TcpState::LAST_ACK;
-            
+
             build_and_send_packet(0x11);
             handshake_start_time = std::chrono::steady_clock::now();
-        } 
+        }
     }
 }
 
@@ -67,12 +67,12 @@ std::vector<uint8_t> TcpConnection::receive_data() {
 
 void TcpConnection::flush_send_buffer() {
     if (state != TcpState::ESTABLISHED && state != TcpState::CLOSE_WAIT) return;
-    
+
     uint32_t current_ack = recv_buf.get_ack_num();
     if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING) {
         current_ack++;
     }
-    
+
     auto packets = send_buf.get_packets_to_send();
     for (const auto& pkt : packets) {
         build_and_send_packet_explicit(0x18, pkt.seq, current_ack, pkt.payload.data(), pkt.payload.size());
@@ -80,42 +80,42 @@ void TcpConnection::flush_send_buffer() {
 }
 
 void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
-    if (length < 40) return; 
+    if (length < 40) return;
 
     const ipv4_header* ip_hdr = reinterpret_cast<const ipv4_header*>(buffer);
-    if ((ip_hdr->version_ihl >> 4) != 4) return; 
-    
+    if ((ip_hdr->version_ihl >> 4) != 4) return;
+
     int ip_header_len = (ip_hdr->version_ihl & 0x0F) * 4;
-    if (ip_header_len < 20 || ip_header_len > length) return; 
-    if (ip_hdr->protocol != 6) return; 
+    if (ip_header_len < 20 || ip_header_len > length) return;
+    if (ip_hdr->protocol != 6) return;
 
     uint16_t actual_ip_len = ntohs(ip_hdr->tot_len);
-    if (actual_ip_len > length || actual_ip_len < ip_header_len + 20) return; 
+    if (actual_ip_len > length || actual_ip_len < ip_header_len + 20) return;
 
     const tcp_header* tcp_hdr = reinterpret_cast<const tcp_header*>(buffer + ip_header_len);
-    
+
     if (state == TcpState::LISTEN) {
-        if (tcp_hdr->dest != htons(src_port)) return; 
+        if (tcp_hdr->dest != htons(src_port)) return;
         if ((tcp_hdr->flags & 0x3F) != 0x02) return;
     } else {
         if (ip_hdr->saddr != dest_ip_raw || ip_hdr->daddr != src_ip_raw ||
             tcp_hdr->source != htons(dest_port) || tcp_hdr->dest != htons(src_port)) {
-            return; 
+            return;
         }
     }
 
-    if (calculate_checksum(buffer, ip_header_len) != 0) return; 
+    if (calculate_checksum(buffer, ip_header_len) != 0) return;
 
     int tcp_segment_len = actual_ip_len - ip_header_len;
     int tcp_header_len = (tcp_hdr->doff_res1 >> 4) * 4;
-    
+
     if (tcp_header_len < 20 || tcp_header_len > tcp_segment_len) return;
 
     tcp_pseudo_header pseudo;
     pseudo.saddr = ip_hdr->saddr;
     pseudo.daddr = ip_hdr->daddr;
     pseudo.reserved = 0;
-    pseudo.protocol = 6; 
+    pseudo.protocol = 6;
     pseudo.tcp_length = htons(tcp_segment_len);
 
     uint8_t* tcp_verify_buf = new uint8_t[sizeof(tcp_pseudo_header) + tcp_segment_len];
@@ -123,13 +123,13 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
     std::memcpy(tcp_verify_buf + sizeof(tcp_pseudo_header), tcp_hdr, tcp_segment_len);
 
     uint16_t tcp_csum = calculate_checksum(tcp_verify_buf, sizeof(tcp_pseudo_header) + tcp_segment_len);
-    delete[] tcp_verify_buf; 
-    if (tcp_csum != 0) return; 
+    delete[] tcp_verify_buf;
+    if (tcp_csum != 0) return;
 
-    int options_len = tcp_header_len - 20; 
+    int options_len = tcp_header_len - 20;
     int parsed_mss = -1;
 
-    if (options_len > 0 && (tcp_hdr->flags & 0x02)) { 
+    if (options_len > 0 && (tcp_hdr->flags & 0x02)) {
         const uint8_t* opt_ptr = buffer + ip_header_len + 20;
         int bytes_read = 0;
 
@@ -141,13 +141,13 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
                 if (bytes_read + 1 >= options_len) break;
                 uint8_t opt_len = opt_ptr[bytes_read + 1];
                 if (opt_len == 0) break;
-                
-                if (opt_type == 2 && opt_len == 4 && bytes_read + 4 <= options_len) { 
+
+                if (opt_type == 2 && opt_len == 4 && bytes_read + 4 <= options_len) {
                     uint16_t raw_mss;
                     std::memcpy(&raw_mss, opt_ptr + bytes_read + 2, 2);
                     parsed_mss = ntohs(raw_mss);
                 }
-                bytes_read += opt_len; 
+                bytes_read += opt_len;
             }
         }
         if (parsed_mss > 0) peer_mss = parsed_mss;
@@ -158,7 +158,7 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
 
     if (tcp_hdr->flags & 0x04) {
         if (state != TcpState::LISTEN) state = TcpState::CLOSED;
-        return; 
+        return;
     }
 
     uint32_t peer_seq = ntohl(tcp_hdr->seq);
@@ -166,11 +166,11 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
     uint8_t flags = tcp_hdr->flags;
 
     if (state == TcpState::LISTEN) {
-        if ((flags & 0x02) && !(flags & 0x10)) { 
+        if ((flags & 0x02) && !(flags & 0x10)) {
             dest_ip_raw = ip_hdr->saddr;
             dest_port = ntohs(tcp_hdr->source);
-            src_ip_raw = ip_hdr->daddr; 
-            
+            src_ip_raw = ip_hdr->daddr;
+
             char ip_str[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &dest_ip_raw, ip_str, INET_ADDRSTRLEN);
             dest_ip_str = ip_str;
@@ -178,18 +178,18 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
             src_ip_str = ip_str;
 
             state = TcpState::SYN_RCVD;
-            ack_num = peer_seq + 1; 
+            ack_num = peer_seq + 1;
             send_buf.init(seq_num + 1, peer_mss);
             recv_buf.init(ack_num);
             handshake_start_time = std::chrono::steady_clock::now();
-            build_and_send_packet(0x12); 
+            build_and_send_packet(0x12);
         }
-    } 
+    }
     else if (state == TcpState::SYN_SENT) {
-        if ((flags & 0x02) && (flags & 0x10)) { 
-            if (peer_ack == seq_num + 1) { 
+        if ((flags & 0x02) && (flags & 0x10)) {
+            if (peer_ack == seq_num + 1) {
                 state = TcpState::ESTABLISHED;
-                seq_num++; 
+                seq_num++;
                 ack_num = peer_seq + 1;
                 send_buf.init(seq_num, peer_mss);
                 recv_buf.init(ack_num);
@@ -198,22 +198,22 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
         }
     }
     else if (state == TcpState::SYN_RCVD) {
-        if ((flags & 0x10) && !(flags & 0x02)) { 
+        if ((flags & 0x10) && !(flags & 0x02)) {
             if (peer_ack == seq_num + 1) {
                 state = TcpState::ESTABLISHED;
-                seq_num++; 
+                seq_num++;
             }
         }
         else if ((flags & 0x3F) == 0x02) build_and_send_packet(0x12);
     }
 
-    if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT || 
+    if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT ||
         state == TcpState::FIN_WAIT_1 || state == TcpState::FIN_WAIT_2) {
-        
+
         if ((flags & 0x3F) == 0x12 && state == TcpState::ESTABLISHED) {
             build_and_send_packet_explicit(0x10, send_buf.get_send_nxt(), recv_buf.get_ack_num());
         }
-        
+
         if (flags & 0x10) {
             bool fast_retransmit = send_buf.handle_ack(peer_ack, ntohs(tcp_hdr->window), payload_len);
             if (fast_retransmit) {
@@ -228,18 +228,18 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
         if (payload_len > 0) {
             const uint8_t* payload_ptr = buffer + ip_header_len + tcp_header_len;
             recv_buf.add_segment(peer_seq, payload_ptr, payload_len);
-            
+
             uint32_t current_ack = recv_buf.get_ack_num();
             if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING) {
                 current_ack++;
             }
             build_and_send_packet_explicit(0x10, send_buf.get_send_nxt(), current_ack);
         }
-        
+
         flush_send_buffer();
 
         if (disconnect_pending && send_buf.is_done() && (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT)) {
-            disconnect_pending = false; 
+            disconnect_pending = false;
             seq_num = send_buf.get_send_nxt();
             ack_num = recv_buf.get_ack_num() + (state == TcpState::CLOSE_WAIT ? 1 : 0);
             if (state == TcpState::ESTABLISHED) state = TcpState::FIN_WAIT_1;
@@ -250,27 +250,27 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
     }
 
     if (state == TcpState::FIN_WAIT_1 && (flags & 0x10) && (peer_ack == seq_num + 1)) {
-        state = TcpState::FIN_WAIT_2; 
-        seq_num++; 
+        state = TcpState::FIN_WAIT_2;
+        seq_num++;
     }
 
-    if (flags & 0x01) { 
+    if (flags & 0x01) {
         if (peer_seq + payload_len == recv_buf.get_ack_num()) {
             if (state == TcpState::ESTABLISHED) {
-                seq_num = send_buf.get_send_nxt(); 
-                ack_num = recv_buf.get_ack_num() + 1; 
+                seq_num = send_buf.get_send_nxt();
+                ack_num = recv_buf.get_ack_num() + 1;
                 state = TcpState::CLOSE_WAIT;
-                build_and_send_packet(0x10); 
-            } 
+                build_and_send_packet(0x10);
+            }
             else if (state == TcpState::FIN_WAIT_1) {
-                ack_num = recv_buf.get_ack_num() + 1; 
+                ack_num = recv_buf.get_ack_num() + 1;
                 state = TcpState::CLOSING;
-                build_and_send_packet(0x10); 
+                build_and_send_packet(0x10);
             }
             else if (state == TcpState::FIN_WAIT_2) {
-                ack_num = recv_buf.get_ack_num() + 1; 
+                ack_num = recv_buf.get_ack_num() + 1;
                 state = TcpState::CLOSED;
-                build_and_send_packet(0x10); 
+                build_and_send_packet(0x10);
             }
         } else if (peer_seq < recv_buf.get_ack_num()) {
             uint32_t current_ack = recv_buf.get_ack_num();
@@ -292,7 +292,7 @@ void TcpConnection::build_and_send_packet(uint8_t flags, const uint8_t* payload,
 
 void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, uint32_t ack, const uint8_t* payload, size_t payload_len) {
     bool has_syn = (flags & 0x02) != 0;
-    size_t tcp_options_len = has_syn ? 4 : 0; 
+    size_t tcp_options_len = has_syn ? 4 : 0;
     size_t tcp_header_total_len = sizeof(tcp_header) + tcp_options_len;
     size_t total_packet_len = sizeof(ipv4_header) + tcp_header_total_len + payload_len;
 
@@ -300,14 +300,14 @@ void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, 
     std::memset(packet, 0, total_packet_len);
 
     ipv4_header* ip_hdr = reinterpret_cast<ipv4_header*>(packet);
-    ip_hdr->version_ihl = 0x45; 
+    ip_hdr->version_ihl = 0x45;
     ip_hdr->tot_len = htons(total_packet_len);
 
-    if (ip_id == 0) ip_id = 1; 
-    ip_hdr->id = htons(ip_id++); 
-    ip_hdr->ttl = 64;           
+    if (ip_id == 0) ip_id = 1;
+    ip_hdr->id = htons(ip_id++);
+    ip_hdr->ttl = 64;
     ip_hdr->frag_off = htons(0x4000);
-    ip_hdr->protocol = 6;       
+    ip_hdr->protocol = 6;
     ip_hdr->saddr = src_ip_raw;
     ip_hdr->daddr = dest_ip_raw;
     ip_hdr->check = calculate_checksum(ip_hdr, sizeof(ipv4_header));
@@ -315,17 +315,17 @@ void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, 
     tcp_header* tcp_hdr = reinterpret_cast<tcp_header*>(packet + sizeof(ipv4_header));
     tcp_hdr->source = htons(src_port);
     tcp_hdr->dest = htons(dest_port);
-    tcp_hdr->seq = htonl(seq);   
+    tcp_hdr->seq = htonl(seq);
     tcp_hdr->ack_seq = htonl(ack);
-    
+
     uint8_t doff_words = tcp_header_total_len / 4;
     tcp_hdr->doff_res1 = (doff_words << 4);
     tcp_hdr->flags = flags;
-    tcp_hdr->window = htons(65535); 
+    tcp_hdr->window = htons(65535);
 
     if (has_syn) {
         uint8_t* opt_ptr = packet + sizeof(ipv4_header) + sizeof(tcp_header);
-        opt_ptr[0] = 2; opt_ptr[1] = 4; 
+        opt_ptr[0] = 2; opt_ptr[1] = 4;
         uint16_t mss_net = htons(our_mss);
         std::memcpy(opt_ptr + 2, &mss_net, 2);
     }
@@ -343,26 +343,26 @@ void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, 
 
     size_t tcp_csum_len = sizeof(tcp_pseudo_header) + tcp_header_total_len + payload_len;
     uint8_t* tcp_csum_buf = new uint8_t[tcp_csum_len];
-    
+
     std::memcpy(tcp_csum_buf, &pseudo, sizeof(tcp_pseudo_header));
     std::memcpy(tcp_csum_buf + sizeof(tcp_pseudo_header), tcp_hdr, tcp_header_total_len + payload_len);
-    
+
     tcp_hdr->check = calculate_checksum(tcp_csum_buf, tcp_csum_len);
     delete[] tcp_csum_buf;
 
     int mss_val = has_syn ? our_mss : -1;
     packet_logger.log_packet(true, src_ip_raw, src_port, dest_ip_raw, dest_port, ip_hdr, tcp_hdr, payload_len, mss_val);
-    
+
     socket.send_packet(packet, total_packet_len, dest_ip_str);
-    
+
     last_flags_sent = flags;
     last_packet_sent_time = std::chrono::steady_clock::now();
 
-    delete[] packet; 
+    delete[] packet;
 }
 
 void TcpConnection::check_timeouts() {
-    if (state == TcpState::CLOSED || state == TcpState::LISTEN) return; 
+    if (state == TcpState::CLOSED || state == TcpState::LISTEN) return;
 
     auto now = std::chrono::steady_clock::now();
     auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - handshake_start_time).count();

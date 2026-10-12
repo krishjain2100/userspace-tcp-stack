@@ -15,10 +15,10 @@ class SendBuffer {
 private:
     uint32_t send_una; // Oldest unacknowledged sequence number
     uint32_t send_nxt; // The sequence number for the NEXT byte we will send
-    
+
     // Deque allows us to efficiently drop acknowledged bytes from the front
-    std::deque<uint8_t> data_buffer; 
-    
+    std::deque<uint8_t> data_buffer;
+
     // Window controls (T10 & T3 Requirements)
     uint32_t peer_window;
     uint16_t eff_mss; // Effective MSS = min(1460, peer_mss)

@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 #include <chrono>
 #include <algorithm>
-#include <cctype> 
+#include <cctype>
 
 #include "../include/raw_socket.h"
 #include "../include/tcp_connection.h"
@@ -17,14 +17,14 @@
 std::string get_content_type(const std::string& path) {
     size_t slash_pos = path.find_last_of('/');
     size_t dot_pos = path.find_last_of('.');
-    
+
     if (dot_pos == std::string::npos || (slash_pos != std::string::npos && dot_pos < slash_pos)) {
         return "application/octet-stream";
     }
-    
+
     std::string ext = path.substr(dot_pos);
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    
+
     if (ext == ".html" || ext == ".htm") return "text/html";
     if (ext == ".txt") return "text/plain";
     if (ext == ".css") return "text/css";
@@ -34,23 +34,23 @@ std::string get_content_type(const std::string& path) {
     if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
     if (ext == ".gif") return "image/gif";
     if (ext == ".pdf") return "application/pdf";
-    return "application/octet-stream"; 
+    return "application/octet-stream";
 }
 
 int main(int argc, char* argv[]) {
-    uint16_t port = 8080; 
-    std::string docroot = "./www"; 
+    uint16_t port = 8080;
+    std::string docroot = "./www";
     std::string log_file = "";
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "-p" && i + 1 < argc) {
-            try { 
-                int p = std::stoi(argv[++i]); 
+            try {
+                int p = std::stoi(argv[++i]);
                 if (p <= 0 || p > 65535) return 2;
                 port = static_cast<uint16_t>(p);
-            } catch (...) { 
-                std::cerr << "Invalid port argument.\n"; return 2; 
+            } catch (...) {
+                std::cerr << "Invalid port argument.\n"; return 2;
             }
         }
         else if (arg == "-d" && i + 1 < argc) docroot = argv[++i];
@@ -63,12 +63,12 @@ int main(int argc, char* argv[]) {
 
     std::cerr << "Starting Server on port " << port << " serving directory '" << docroot << "'\n";
 
-    RawSocket raw_socket; 
+    RawSocket raw_socket;
     if (!raw_socket.open_socket()) {
         std::cerr << "Failed to open raw socket. Exiting.\n";
         return 2;
     }
-    
+
     struct pollfd pfd;
     pfd.fd = raw_socket.get_fd();
     pfd.events = POLLIN;
@@ -77,7 +77,7 @@ int main(int argc, char* argv[]) {
     while (true) {
         TcpConnection connection(raw_socket, "0.0.0.0", port, "0.0.0.0", 0);
         connection.listen();
-        
+
         std::vector<uint8_t> http_buffer;
         bool http_response_sent = false;
         auto connection_start = std::chrono::steady_clock::now();
@@ -86,9 +86,9 @@ int main(int argc, char* argv[]) {
         std::cerr << "Listening for incoming connections...\n";
 
         while (connection.get_state() != TcpState::CLOSED) {
-            
+
             int poll_res = poll(&pfd, 1, 10);
-            
+
             if (poll_res > 0 && (pfd.revents & POLLIN)) {
                 std::string incoming_ip;
                 int bytes_read = raw_socket.receive_packet(recv_buffer, sizeof(recv_buffer), incoming_ip);
@@ -99,14 +99,14 @@ int main(int argc, char* argv[]) {
 
             connection.check_timeouts();
             if (connection.get_state() == TcpState::ESTABLISHED && !handshake_finished) {
-                connection_start = std::chrono::steady_clock::now(); 
+                connection_start = std::chrono::steady_clock::now();
                 handshake_finished = true;
             }
 
-            bool is_connected = (connection.get_state() == TcpState::ESTABLISHED || 
-                                 connection.get_state() == TcpState::CLOSE_WAIT || 
-                                 connection.get_state() == TcpState::FIN_WAIT_1 || 
-                                 connection.get_state() == TcpState::FIN_WAIT_2 || 
+            bool is_connected = (connection.get_state() == TcpState::ESTABLISHED ||
+                                 connection.get_state() == TcpState::CLOSE_WAIT ||
+                                 connection.get_state() == TcpState::FIN_WAIT_1 ||
+                                 connection.get_state() == TcpState::FIN_WAIT_2 ||
                                  connection.get_state() == TcpState::LAST_ACK);
 
             if (is_connected && !http_response_sent) {
@@ -137,7 +137,7 @@ int main(int argc, char* argv[]) {
                     if (header_end != std::string::npos) {
                         std::string request_line = current_str.substr(0, current_str.find("\r\n"));
                         std::string method, target, version;
-                        
+
                         std::string response_headers;
                         std::vector<uint8_t> response_body;
                         size_t content_len_val = 0;
@@ -157,7 +157,7 @@ int main(int argc, char* argv[]) {
                             version = request_line.substr(space2 + 1);
                             final_filepath = target;
 
-                            if (method.empty() || target.empty() || target[0] != '/' || 
+                            if (method.empty() || target.empty() || target[0] != '/' ||
                                 version.length() != 8 || version.substr(0, 5) != "HTTP/" ||
                                 !isdigit(version[5]) || version[6] != '.' || !isdigit(version[7])) {
                                 status_code = 400; status_msg = "Bad Request";
@@ -175,11 +175,11 @@ int main(int argc, char* argv[]) {
                                     target.find("../") == 0 ||
                                     (target.length() >= 3 && target.substr(target.length() - 3) == "/..")) {
                                     status_code = 403; status_msg = "Forbidden";
-                                } 
+                                }
                                 else {
                                     std::string filepath = docroot + target;
                                     struct stat path_stat;
-                                    
+
                                     if (stat(filepath.c_str(), &path_stat) != 0) {
                                         status_code = 404; status_msg = "Not Found";
                                     } else {
@@ -190,8 +190,8 @@ int main(int argc, char* argv[]) {
                                                 status_code = 404; status_msg = "Not Found";
                                             }
                                         }
-                                        
-                                        final_filepath = filepath; 
+
+                                        final_filepath = filepath;
 
                                         if (status_code == 200) {
                                             if (!S_ISREG(path_stat.st_mode)) {
@@ -227,16 +227,16 @@ int main(int argc, char* argv[]) {
                                            "Connection: close\r\n\r\n";
 
                         std::vector<uint8_t> full_response(response_headers.begin(), response_headers.end());
-                        
+
                         if (method != "HEAD") {
                             full_response.insert(full_response.end(), response_body.begin(), response_body.end());
                         }
 
                         connection.send_data(full_response.data(), full_response.size());
                         http_response_sent = true;
-                        
+
                         std::cerr << "Served HTTP " << status_code << ". Initiating teardown.\n";
-                        connection.disconnect(); 
+                        connection.disconnect();
                     }
                 } catch (...) {
                     std::cerr << "Server caught memory allocation/processing exception. Dropping client.\n";

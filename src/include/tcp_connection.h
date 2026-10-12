@@ -24,7 +24,7 @@ enum class TcpState {
 
 class TcpConnection {
 private:
-    RawSocket& socket; 
+    RawSocket& socket;
     TcpState state;
 
     // --- The 4-Tuple ---
@@ -37,18 +37,18 @@ private:
     uint16_t    dest_port;
 
     // --- Sequence & Acknowledgment Tracking ---
-    uint32_t seq_num; 
+    uint32_t seq_num;
     uint32_t ack_num;
 
     // --- Connection Parameters ---
     const uint16_t our_mss = 1460;
-    uint16_t peer_mss; 
-    uint16_t ip_id;    
+    uint16_t peer_mss;
+    uint16_t ip_id;
 
     // --- Handshake Timers ---
     std::chrono::steady_clock::time_point handshake_start_time;
     std::chrono::steady_clock::time_point last_packet_sent_time;
-    uint8_t last_flags_sent; 
+    uint8_t last_flags_sent;
 
     // --- Phase 4: Data Buffers ---
     ReceiveBuffer recv_buf;
@@ -60,7 +60,7 @@ private:
     bool disconnect_pending = false;
 
 public:
-    TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t s_port, 
+    TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t s_port,
                   const std::string& d_ip, uint16_t d_port);
 
     void connect();
@@ -73,7 +73,7 @@ public:
     void build_and_send_packet_explicit(uint8_t flags, uint32_t seq, uint32_t ack, const uint8_t* payload = nullptr, size_t payload_len = 0);
 
     void check_timeouts();
-    
+
     // Application Layer Interface
     void send_data(const uint8_t* data, size_t len);
     std::vector<uint8_t> receive_data();
