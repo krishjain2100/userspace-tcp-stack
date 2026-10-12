@@ -31,6 +31,18 @@ bool RawSocket::open_socket() {
         return false;
     }
 
+    const int socket_buffer_size = 4 * 1024 * 1024;
+    if (setsockopt(sock_fd, SOL_SOCKET, SO_SNDBUF, &socket_buffer_size,
+                   sizeof(socket_buffer_size)) < 0) {
+        std::cerr << "Failed to increase raw socket send buffer: "
+                  << strerror(errno) << "\n";
+    }
+    if (setsockopt(sock_fd, SOL_SOCKET, SO_RCVBUF, &socket_buffer_size,
+                   sizeof(socket_buffer_size)) < 0) {
+        std::cerr << "Failed to increase raw socket receive buffer: "
+                  << strerror(errno) << "\n";
+    }
+
     /*
      * CRITICAL REQUIREMENT: IP_HDRINCL
      * This socket option explicitly tells the Linux kernel: "Do NOT prepend your own IPv4 header.
@@ -73,9 +85,12 @@ ssize_t RawSocket::send_packet(const void* buffer, size_t length, const std::str
     ssize_t bytes_sent = sendto(sock_fd, buffer, length, 0,
                                 (struct sockaddr*)&dest_addr, sizeof(dest_addr));
 
-    // We only print an error if it physically failed to send, ignoring EAGAIN which just means "try again".
-    if (bytes_sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        std::cerr << "Failed to send packet. Error: " << strerror(errno) << "\n";
+    if (bytes_sent < 0) {
+        std::cerr << "Packet send failed; TCP will recover by retransmitting. Error: "
+                  << strerror(errno) << "\n";
+    } else if (static_cast<size_t>(bytes_sent) != length) {
+        std::cerr << "Packet send was incomplete (" << bytes_sent << " of "
+                  << length << " bytes).\n";
     }
     return bytes_sent;
 }

@@ -53,6 +53,12 @@ void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len
     }
 }
 
+bool ReceiveBuffer::consume_fin(uint32_t seq) {
+    if (seq != rcv_nxt) return false;
+    ++rcv_nxt;
+    return true;
+}
+
 uint32_t ReceiveBuffer::get_ack_num() const {
     return rcv_nxt;
 }

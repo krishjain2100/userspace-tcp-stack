@@ -257,6 +257,11 @@ int main(int argc, char* argv[]) {
                 }
             }
 
+            if (!http_headers_parsed &&
+                connection.get_state() == TcpState::CLOSE_WAIT) {
+                return 2;
+            }
+
             if (http_headers_parsed && !http_transfer_complete) {
                 if (is_chunked) {
                     while (true) {
@@ -324,6 +329,7 @@ int main(int argc, char* argv[]) {
 
             // Detect incomplete framed bodies after consuming all currently buffered data.
             if (!http_transfer_complete && connection.get_state() == TcpState::CLOSE_WAIT) {
+                if (!http_headers_parsed) return 2;
                 if (has_content_length && content_length > 0) return 2;
                 if (is_chunked) return 2;
             }

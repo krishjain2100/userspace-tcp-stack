@@ -36,9 +36,7 @@ private:
     uint32_t dest_ip_raw;
     uint16_t dest_port;
 
-    // --- Sequence & Acknowledgment Tracking ---
-    uint32_t seq_num;
-    uint32_t ack_num;
+    uint32_t local_isn;
 
     // --- Connection Parameters ---
     const uint16_t our_mss = 1460;
@@ -54,9 +52,16 @@ private:
     // --- Phase 4: Data Buffers ---
     ReceiveBuffer recv_buf;
     SendBuffer send_buf;
+    bool fin_sent;
+    bool fin_rcvd;
+    bool pending_fin_valid;
+    uint32_t peer_fin_seq;
+    uint32_t local_fin_seq;
 
     uint32_t generate_isn();
     void flush_send_buffer();
+    void maybe_send_fin();
+    uint32_t current_send_seq() const;
 
     bool disconnect_pending = false;
 

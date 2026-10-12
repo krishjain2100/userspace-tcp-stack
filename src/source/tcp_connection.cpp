@@ -17,15 +17,16 @@ TcpConnection::TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t 
     : socket(sock), state(TcpState::CLOSED),
       src_ip_str(s_ip), src_ip_raw(0), src_port(s_port),
       dest_ip_str(d_ip), dest_ip_raw(0), dest_port(d_port),
-      seq_num(0), ack_num(0), peer_mss(536), ip_id(0),
+      local_isn(0), peer_mss(536), ip_id(0),
       handshake_start_time{}, last_packet_sent_time{}, fin_sent_time{},
-      last_flags_sent(0) {
+      last_flags_sent(0), fin_sent(false), fin_rcvd(false),
+      pending_fin_valid(false), peer_fin_seq(0), local_fin_seq(0) {
 
     inet_pton(AF_INET, src_ip_str.c_str(), &src_ip_raw);
     inet_pton(AF_INET, dest_ip_str.c_str(), &dest_ip_raw);
 
-    seq_num = generate_isn();
-    ack_num = 0;
+    local_isn = generate_isn();
+    send_buf.init(local_isn + 1, peer_mss);
     ip_id = generate_isn() & 0xFFFF;
 }
 
@@ -42,19 +43,7 @@ void TcpConnection::listen() {
 void TcpConnection::disconnect() {
     if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT) {
         disconnect_pending = true;
-
-        if (send_buf.is_done()) {
-            disconnect_pending = false;
-            seq_num = send_buf.get_send_nxt();
-            ack_num = recv_buf.get_ack_num() + (state == TcpState::CLOSE_WAIT ? 1 : 0);
-
-            if (state == TcpState::ESTABLISHED) state = TcpState::FIN_WAIT_1;
-            else if (state == TcpState::CLOSE_WAIT) state = TcpState::LAST_ACK;
-
-            build_and_send_packet(0x11);
-            fin_sent_time = std::chrono::steady_clock::now();
-            handshake_start_time = fin_sent_time;
-        }
+        maybe_send_fin();
     }
 }
 
@@ -70,19 +59,35 @@ std::vector<uint8_t> TcpConnection::receive_data() {
 void TcpConnection::flush_send_buffer() {
     if (state != TcpState::ESTABLISHED && state != TcpState::CLOSE_WAIT) return;
 
-    uint32_t current_ack = recv_buf.get_ack_num();
-    if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING) {
-        current_ack++;
-    }
-
     auto packets = send_buf.get_packets_to_send();
     for (const auto& pkt : packets) {
-        build_and_send_packet_explicit(0x18, pkt.seq, current_ack, pkt.payload.data(), pkt.payload.size());
+        build_and_send_packet_explicit(0x18, pkt.seq, recv_buf.get_ack_num(),
+                                       pkt.payload.data(), pkt.payload.size());
     }
 }
 
+uint32_t TcpConnection::current_send_seq() const {
+    return send_buf.get_send_nxt() + (fin_sent ? 1 : 0);
+}
+
+void TcpConnection::maybe_send_fin() {
+    if (!disconnect_pending || !send_buf.is_done() || fin_sent ||
+        (state != TcpState::ESTABLISHED && state != TcpState::CLOSE_WAIT)) {
+        return;
+    }
+
+    disconnect_pending = false;
+    local_fin_seq = send_buf.get_send_nxt();
+    fin_sent = true;
+    state = state == TcpState::ESTABLISHED ? TcpState::FIN_WAIT_1
+                                           : TcpState::LAST_ACK;
+    build_and_send_packet_explicit(0x11, local_fin_seq,
+                                   recv_buf.get_ack_num());
+    fin_sent_time = std::chrono::steady_clock::now();
+    handshake_start_time = fin_sent_time;
+}
+
 void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
-    const bool was_established = state == TcpState::ESTABLISHED;
     if (length < 40) return;
 
     const ipv4_header* ip_hdr = reinterpret_cast<const ipv4_header*>(buffer);
@@ -164,162 +169,137 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
         return;
     }
 
-    uint32_t peer_seq = ntohl(tcp_hdr->seq);
-    uint32_t peer_ack = ntohl(tcp_hdr->ack_seq);
-    uint8_t flags = tcp_hdr->flags;
-    bool fin_ack_sent = false;
+    const uint32_t peer_seq = ntohl(tcp_hdr->seq);
+    const uint32_t peer_ack = ntohl(tcp_hdr->ack_seq);
+    const uint8_t flags = tcp_hdr->flags;
 
     if (state == TcpState::LISTEN) {
-        if ((flags & 0x02) && !(flags & 0x10)) {
-            dest_ip_raw = ip_hdr->saddr;
-            dest_port = ntohs(tcp_hdr->source);
-            src_ip_raw = ip_hdr->daddr;
+        dest_ip_raw = ip_hdr->saddr;
+        dest_port = ntohs(tcp_hdr->source);
+        src_ip_raw = ip_hdr->daddr;
 
-            char ip_str[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &dest_ip_raw, ip_str, INET_ADDRSTRLEN);
-            dest_ip_str = ip_str;
-            inet_ntop(AF_INET, &src_ip_raw, ip_str, INET_ADDRSTRLEN);
-            src_ip_str = ip_str;
+        char ip_str[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &dest_ip_raw, ip_str, INET_ADDRSTRLEN);
+        dest_ip_str = ip_str;
+        inet_ntop(AF_INET, &src_ip_raw, ip_str, INET_ADDRSTRLEN);
+        src_ip_str = ip_str;
 
-            state = TcpState::SYN_RCVD;
-            ack_num = peer_seq + 1;
-            send_buf.init(seq_num + 1, peer_mss);
-            recv_buf.init(ack_num);
-            handshake_start_time = std::chrono::steady_clock::now();
-            build_and_send_packet(0x12);
-        }
-    }
-    else if (state == TcpState::SYN_SENT) {
-        if ((flags & 0x02) && (flags & 0x10)) {
-            if (peer_ack == seq_num + 1) {
-                state = TcpState::ESTABLISHED;
-                seq_num++;
-                ack_num = peer_seq + 1;
-                send_buf.init(seq_num, peer_mss);
-                recv_buf.init(ack_num);
-                build_and_send_packet(0x10);
-            }
-        }
-    }
-    else if (state == TcpState::SYN_RCVD) {
-        if ((flags & 0x10) && !(flags & 0x02)) {
-            if (peer_ack == seq_num + 1) {
-                state = TcpState::ESTABLISHED;
-                seq_num++;
-            }
-        }
-        else if ((flags & 0x3F) == 0x02) build_and_send_packet(0x12);
+        recv_buf.init(peer_seq + 1);
+        send_buf.init(local_isn + 1, peer_mss);
+        state = TcpState::SYN_RCVD;
+        handshake_start_time = std::chrono::steady_clock::now();
+        build_and_send_packet_explicit(0x12, local_isn,
+                                       recv_buf.get_ack_num());
+        return;
     }
 
-    if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT ||
-        state == TcpState::FIN_WAIT_1 || state == TcpState::FIN_WAIT_2) {
+    if (state == TcpState::SYN_SENT) {
+        if ((flags & 0x12) != 0x12 || peer_ack != local_isn + 1) return;
+        recv_buf.init(peer_seq + 1);
+        send_buf.init(local_isn + 1, peer_mss);
+        state = TcpState::ESTABLISHED;
+        build_and_send_packet(0x10);
+        return;
+    }
 
-        if ((flags & 0x3F) == 0x12 && was_established) {
-            build_and_send_packet_explicit(0x10, send_buf.get_send_nxt(), recv_buf.get_ack_num());
+    if (state == TcpState::SYN_RCVD) {
+        if (flags & 0x02) {
+            build_and_send_packet_explicit(0x12, local_isn,
+                                           recv_buf.get_ack_num());
+            return;
         }
+        if (!(flags & 0x10) || peer_ack != local_isn + 1) return;
+        state = TcpState::ESTABLISHED;
+    }
 
-        if (flags & 0x10) {
-            bool fast_retransmit = send_buf.handle_ack(
+    if (state == TcpState::CLOSED || state == TcpState::LISTEN ||
+        state == TcpState::SYN_SENT || state == TcpState::SYN_RCVD) {
+        return;
+    }
+
+    if ((flags & 0x12) == 0x12) {
+        build_and_send_packet(0x10);
+        return;
+    }
+
+    const bool local_fin_acked =
+        fin_sent && peer_ack == local_fin_seq + 1;
+    bool fast_retransmit = false;
+    if (flags & 0x10) {
+        const uint32_t send_max = send_buf.get_send_max();
+        if (static_cast<int32_t>(peer_ack - send_max) <= 0) {
+            fast_retransmit = send_buf.handle_ack(
                 peer_ack, ntohs(tcp_hdr->window), payload_len, flags);
-            if (fast_retransmit) {
-                OutgoingSegment seg = send_buf.get_retransmission_segment();
-                if (!seg.payload.empty()) {
-                    uint32_t current_ack = recv_buf.get_ack_num();
-                    if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING) current_ack++;
-                    build_and_send_packet_explicit(0x18, seg.seq, current_ack, seg.payload.data(), seg.payload.size());
-                }
-            }
+        } else if (local_fin_acked) {
+            send_buf.handle_ack(send_max, ntohs(tcp_hdr->window), payload_len,
+                                static_cast<uint8_t>(flags | 0x01));
         }
-        bool in_order_peer_fin = false;
-        if (payload_len > 0) {
-            const uint8_t* payload_ptr = buffer + ip_header_len + tcp_header_len;
-            recv_buf.add_segment(peer_seq, payload_ptr, payload_len);
+    }
 
-            in_order_peer_fin =
-                (flags & 0x01) && peer_seq + payload_len == recv_buf.get_ack_num();
-            if (!in_order_peer_fin) {
-                uint32_t current_ack = recv_buf.get_ack_num();
-                if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING) {
-                    current_ack++;
-                }
-                build_and_send_packet_explicit(0x10, send_buf.get_send_nxt(), current_ack);
-            }
+    if (local_fin_acked) {
+        if (state == TcpState::FIN_WAIT_1) state = TcpState::FIN_WAIT_2;
+        else if (state == TcpState::CLOSING || state == TcpState::LAST_ACK) {
+            state = TcpState::CLOSED;
         }
+    }
 
-        if (payload_len == 0) {
-            in_order_peer_fin =
-                (flags & 0x01) && peer_seq == recv_buf.get_ack_num();
+    if (fast_retransmit) {
+        OutgoingSegment segment = send_buf.get_retransmission_segment();
+        if (!segment.payload.empty()) {
+            build_and_send_packet_explicit(
+                0x18, segment.seq, recv_buf.get_ack_num(),
+                segment.payload.data(), segment.payload.size());
         }
-        if (in_order_peer_fin && state == TcpState::ESTABLISHED) {
-            seq_num = send_buf.get_send_nxt();
+    }
+
+    const bool has_payload = payload_len > 0;
+    const bool has_fin = (flags & 0x01) != 0;
+    const bool need_ack = has_payload || has_fin;
+    bool consumed_fin = false;
+
+    if (has_payload) {
+        const uint8_t* payload = buffer + ip_header_len + tcp_header_len;
+        recv_buf.add_segment(peer_seq, payload, payload_len);
+    }
+
+    if (has_fin) {
+        const uint32_t received_fin_seq = peer_seq + payload_len;
+        if (!fin_rcvd && !pending_fin_valid) {
+            peer_fin_seq = received_fin_seq;
+            pending_fin_valid = true;
+        }
+    }
+
+    if (pending_fin_valid &&
+        recv_buf.consume_fin(peer_fin_seq)) {
+        pending_fin_valid = false;
+        fin_rcvd = true;
+        consumed_fin = true;
+    }
+
+    if (consumed_fin) {
+        if (state == TcpState::ESTABLISHED) {
             state = TcpState::CLOSE_WAIT;
-        }
-
-        flush_send_buffer();
-
-        if (disconnect_pending && send_buf.is_done() && (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT)) {
-            disconnect_pending = false;
-            seq_num = send_buf.get_send_nxt();
-            ack_num = recv_buf.get_ack_num() + (state == TcpState::CLOSE_WAIT ? 1 : 0);
-            if (state == TcpState::ESTABLISHED) state = TcpState::FIN_WAIT_1;
-            else if (state == TcpState::CLOSE_WAIT) state = TcpState::LAST_ACK;
-            build_and_send_packet(0x11);
-            fin_sent_time = std::chrono::steady_clock::now();
-            handshake_start_time = fin_sent_time;
-            fin_ack_sent = in_order_peer_fin;
+        } else if (state == TcpState::FIN_WAIT_1) {
+            state = TcpState::CLOSING;
+        } else if (state == TcpState::FIN_WAIT_2) {
+            state = TcpState::CLOSED;
         }
     }
 
-    if (state == TcpState::FIN_WAIT_1 && (flags & 0x10) && (peer_ack == seq_num + 1)) {
-        state = TcpState::FIN_WAIT_2;
-        seq_num++;
-    }
+    flush_send_buffer();
+    const bool fin_was_sent = fin_sent;
+    maybe_send_fin();
 
-    if ((flags & 0x01) && !fin_ack_sent) {
-        const bool our_fin_sent =
-            state == TcpState::FIN_WAIT_1 || state == TcpState::FIN_WAIT_2 ||
-            state == TcpState::CLOSING || state == TcpState::LAST_ACK ||
-            state == TcpState::CLOSED;
-        const uint32_t ack_seq =
-            send_buf.get_send_nxt() + (our_fin_sent ? 1 : 0);
-        if (peer_seq + payload_len == recv_buf.get_ack_num()) {
-            if (state == TcpState::ESTABLISHED) {
-                seq_num = send_buf.get_send_nxt();
-                ack_num = recv_buf.get_ack_num() + 1;
-                state = TcpState::CLOSE_WAIT;
-                build_and_send_packet(0x10);
-            }
-            else if (state == TcpState::FIN_WAIT_1) {
-                ack_num = recv_buf.get_ack_num() + 1;
-                state = TcpState::CLOSING;
-                build_and_send_packet_explicit(0x10, seq_num + 1, ack_num);
-            }
-            else if (state == TcpState::FIN_WAIT_2) {
-                ack_num = recv_buf.get_ack_num() + 1;
-                state = TcpState::CLOSED;
-                build_and_send_packet(0x10);
-            }
-            else if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK ||
-                     state == TcpState::CLOSING || state == TcpState::CLOSED) {
-                build_and_send_packet_explicit(0x10, ack_seq,
-                                               recv_buf.get_ack_num() + 1);
-            }
-        } else if (static_cast<int32_t>(peer_seq - recv_buf.get_ack_num()) < 0) {
-            uint32_t current_ack = recv_buf.get_ack_num();
-            if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING || state == TcpState::CLOSED) {
-                current_ack++;
-            }
-            build_and_send_packet_explicit(0x10, ack_seq, current_ack);
-        }
-    }
-
-    if ((state == TcpState::CLOSING || state == TcpState::LAST_ACK) && (flags & 0x10) && !(flags & 0x01)) {
-        if (peer_ack == seq_num + 1) state = TcpState::CLOSED;
+    if (need_ack && (fin_was_sent || !fin_sent)) {
+        build_and_send_packet(0x10);
     }
 }
 
 void TcpConnection::build_and_send_packet(uint8_t flags, const uint8_t* payload, size_t payload_len) {
-    build_and_send_packet_explicit(flags, seq_num, ack_num, payload, payload_len);
+    const uint32_t seq = (flags & 0x02) ? local_isn : current_send_seq();
+    build_and_send_packet_explicit(flags, seq, recv_buf.get_ack_num(),
+                                   payload, payload_len);
 }
 
 void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, uint32_t ack, const uint8_t* payload, size_t payload_len) {
@@ -407,13 +387,7 @@ void TcpConnection::check_timeouts() {
     else if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT) {
         bool abort = false;
         if (send_buf.check_timeouts(abort)) {
-            OutgoingSegment seg = send_buf.get_retransmission_segment();
-            if (!seg.payload.empty()) {
-                // Account for the peer FIN when acknowledging data after CLOSE_WAIT.
-                uint32_t current_ack = recv_buf.get_ack_num();
-                if (state == TcpState::CLOSE_WAIT || state == TcpState::LAST_ACK || state == TcpState::CLOSING) current_ack++;
-                build_and_send_packet_explicit(0x18, seg.seq, current_ack, seg.payload.data(), seg.payload.size());
-            }
+            flush_send_buffer();
         }
         if (abort) state = TcpState::CLOSED;
     }
@@ -421,9 +395,8 @@ void TcpConnection::check_timeouts() {
         if (total_ms >= 1800) state = TcpState::CLOSED;
         else if ((state == TcpState::FIN_WAIT_1 || state == TcpState::LAST_ACK || state == TcpState::CLOSING) &&
                  std::chrono::duration_cast<std::chrono::milliseconds>(now - fin_sent_time).count() >= 500) {
-            const uint32_t current_ack = recv_buf.get_ack_num() +
-                ((state == TcpState::LAST_ACK || state == TcpState::CLOSING) ? 1 : 0);
-            build_and_send_packet_explicit(0x11, seq_num, current_ack);
+            build_and_send_packet_explicit(0x11, local_fin_seq,
+                                           recv_buf.get_ack_num());
             fin_sent_time = now;
         }
     }

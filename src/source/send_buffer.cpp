@@ -1,18 +1,17 @@
 #include <iostream>
 #include "../include/send_buffer.h"
 
-SendBuffer::SendBuffer() : send_una(0), send_nxt(0), recover(0), peer_window(65535),
+SendBuffer::SendBuffer() : send_una(0), send_nxt(0), send_max(0), recover(0), peer_window(65535),
                            eff_mss(1460), cwnd(1460), ssthresh(65535),
                            dup_ack_count(0), in_fast_recovery(false),
-                           in_rto_recovery(false),
                            timer_running(false) {}
 
 void SendBuffer::init(uint32_t isn_plus_one, uint16_t peer_mss) {
     send_una = isn_plus_one;
     send_nxt = isn_plus_one;
+    send_max = isn_plus_one;
     recover = isn_plus_one;
     in_fast_recovery = false;
-    in_rto_recovery = false;
     dup_ack_count = 0;
     eff_mss = std::min((uint16_t)1460, peer_mss);
     cwnd = eff_mss;
@@ -49,6 +48,9 @@ std::vector<OutgoingSegment> SendBuffer::get_packets_to_send() {
 
         packets.push_back(seg);
         send_nxt += chunk_size;
+        if (static_cast<int32_t>(send_nxt - send_max) > 0) {
+            send_max = send_nxt;
+        }
 
         if (!timer_running) {
             rto_timer = std::chrono::steady_clock::now();
@@ -61,33 +63,34 @@ std::vector<OutgoingSegment> SendBuffer::get_packets_to_send() {
 bool SendBuffer::handle_ack(uint32_t ack_num, uint32_t advertised_window,
                             size_t payload_len, uint8_t tcp_flags) {
     int32_t diff = ack_num - send_una;
-    int32_t diff_nxt = ack_num - send_nxt;
+    int32_t diff_max = ack_num - send_max;
 
-    if (diff_nxt > 0) return false;
+    if (diff_max > 0) return false;
 
     if (diff >= 0) {
         peer_window = advertised_window;
     }
 
     if (diff > 0) {
-        const bool was_in_fast_recovery = in_fast_recovery;
+        const bool partial_recovery_ack =
+            in_fast_recovery && static_cast<int32_t>(ack_num - recover) < 0;
         data_buffer.erase(data_buffer.begin(), data_buffer.begin() + diff);
         send_una = ack_num;
+        if (static_cast<int32_t>(send_nxt - ack_num) < 0) {
+            send_nxt = ack_num;
+        }
         last_ack_time = std::chrono::steady_clock::now();
         dup_ack_count = 0;
 
-        const bool partial_recovery_ack =
-            (in_fast_recovery || in_rto_recovery) &&
-            static_cast<int32_t>(ack_num - recover) < 0;
         if (in_fast_recovery) {
-            if (!partial_recovery_ack) {
+            if (partial_recovery_ack) {
+                cwnd = std::max(static_cast<double>(eff_mss),
+                                cwnd - diff + eff_mss);
+            } else {
+                cwnd = ssthresh;
                 in_fast_recovery = false;
             }
-        }
-        if (in_rto_recovery && !partial_recovery_ack) {
-            in_rto_recovery = false;
-        }
-        if (!was_in_fast_recovery) {
+        } else {
             if (cwnd < ssthresh) {
                 cwnd += std::min(diff, static_cast<int32_t>(eff_mss));
             } else {
@@ -95,25 +98,28 @@ bool SendBuffer::handle_ack(uint32_t ack_num, uint32_t advertised_window,
             }
         }
 
-        if (send_una == send_nxt) timer_running = false;
+        if (send_una == send_max) timer_running = false;
         else rto_timer = std::chrono::steady_clock::now();
 
         return partial_recovery_ack;
     }
-    else if (diff == 0 && send_una != send_nxt && payload_len == 0 &&
+    else if (diff == 0 && send_una != send_max && payload_len == 0 &&
              (tcp_flags & (0x02 | 0x01)) == 0) {
-        if (!in_fast_recovery) {
+        if (in_fast_recovery) {
+            cwnd += eff_mss;
+        } else {
             dup_ack_count++;
-        }
-        if (!in_fast_recovery && !in_rto_recovery && dup_ack_count == 3 &&
-            static_cast<int32_t>(ack_num - recover) >= 0) {
-            // Reduce the congestion window and enter fast recovery.
-            double flight_size = send_nxt - send_una;
-            ssthresh = std::max(std::min(cwnd, flight_size) / 2.0, (double)(2 * eff_mss));
-            cwnd = ssthresh;
-            recover = send_nxt;
-            in_fast_recovery = true;
-            return true;
+            if (dup_ack_count == 3 &&
+                static_cast<int32_t>(ack_num - recover) >= 0) {
+                // Reduce the congestion window and enter fast recovery.
+                double flight_size = send_max - send_una;
+                ssthresh = std::max(std::min(cwnd, flight_size) / 2.0,
+                                    static_cast<double>(2 * eff_mss));
+                cwnd = ssthresh + 3.0 * eff_mss;
+                recover = send_max;
+                in_fast_recovery = true;
+                return true;
+            }
         }
     }
     return false;
@@ -133,13 +139,13 @@ bool SendBuffer::check_timeouts(bool& abort_connection) {
     }
 
     if (timer_running && std::chrono::duration_cast<std::chrono::milliseconds>(now - rto_timer).count() >= 900) {
-        double flight_size = send_nxt - send_una;
+        double flight_size = send_max - send_una;
         ssthresh = std::max(std::min(cwnd, flight_size) / 2.0, (double)(2 * eff_mss));
         cwnd = eff_mss;
         dup_ack_count = 0;
         in_fast_recovery = false;
-        recover = send_nxt;
-        in_rto_recovery = true;
+        recover = send_max;
+        send_nxt = send_una;
         rto_timer = now;
         return true;
     }
@@ -151,7 +157,7 @@ OutgoingSegment SendBuffer::get_retransmission_segment() {
     seg.seq = send_una;
 
     // Retransmit only bytes already sent and not yet acknowledged.
-    uint32_t flight = send_nxt - send_una;
+    uint32_t flight = send_max - send_una;
     uint32_t chunk_size = std::min({(uint32_t)eff_mss, (uint32_t)data_buffer.size(), flight});
     seg.payload = std::vector<uint8_t>(data_buffer.begin(), data_buffer.begin() + chunk_size);
 

@@ -30,6 +30,8 @@ public:
     // T11 & T12: Ingests raw payload, sorts it, and advances the ACK number if contiguous
     void add_segment(uint32_t seq, const uint8_t* payload, size_t len);
 
+    bool consume_fin(uint32_t seq);
+
     // Returns the cumulative ACK number to place in outgoing TCP headers
     uint32_t get_ack_num() const;
 

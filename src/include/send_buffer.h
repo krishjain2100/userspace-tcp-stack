@@ -15,6 +15,7 @@ class SendBuffer {
 private:
     uint32_t send_una; // Oldest unacknowledged sequence number
     uint32_t send_nxt; // The sequence number for the NEXT byte we will send
+    uint32_t send_max; // Highest sequence number ever sent
     uint32_t recover;  // High sequence number sent when fast recovery begins
 
     // Deque allows us to efficiently drop acknowledged bytes from the front
@@ -29,7 +30,6 @@ private:
     double ssthresh;
     uint32_t dup_ack_count;
     bool in_fast_recovery;
-    bool in_rto_recovery;
 
     // Timer Variables (T10 Requirement)
     std::chrono::steady_clock::time_point rto_timer;
@@ -63,6 +63,7 @@ public:
     // Getters
     uint32_t get_send_nxt() const { return send_nxt; }
     uint32_t get_send_una() const { return send_una; }
+    uint32_t get_send_max() const { return send_max; }
     bool has_unacked_data() const { return send_una != send_nxt; }
     bool is_empty() const { return data_buffer.empty() && !has_unacked_data(); }
 };
