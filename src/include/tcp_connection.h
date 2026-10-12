@@ -43,20 +43,14 @@ private:
     uint16_t peer_mss;
     uint16_t ip_id;
 
-    // --- Handshake Timers ---
-    std::chrono::steady_clock::time_point handshake_start_time;
+    // --- Connection phase timers ---
+    std::chrono::steady_clock::time_point phase_start;
     std::chrono::steady_clock::time_point last_packet_sent_time;
-    std::chrono::steady_clock::time_point fin_sent_time;
-    uint8_t last_flags_sent;
 
     // --- Phase 4: Data Buffers ---
     ReceiveBuffer recv_buf;
     SendBuffer send_buf;
     bool fin_sent;
-    bool fin_rcvd;
-    bool pending_fin_valid;
-    uint32_t peer_fin_seq;
-    uint32_t local_fin_seq;
 
     uint32_t generate_isn();
     void flush_send_buffer();

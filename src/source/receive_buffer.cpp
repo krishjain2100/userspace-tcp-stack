@@ -1,9 +1,15 @@
 #include "../include/receive_buffer.h"
 
-ReceiveBuffer::ReceiveBuffer() : rcv_nxt(0) {}
+ReceiveBuffer::ReceiveBuffer()
+    : rcv_nxt(0), pending_fin_seq(0), pending_fin(false), received_fin(false) {}
 
 void ReceiveBuffer::init(uint32_t isn_plus_one) {
     rcv_nxt = isn_plus_one;
+    pending_fin_seq = 0;
+    pending_fin = false;
+    received_fin = false;
+    out_of_order_buf.clear();
+    in_order_data.clear();
 }
 
 void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len) {
@@ -29,9 +35,12 @@ void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len
     }
 
     // Retain the duplicate segment that contains the longest contiguous tail.
-    if (out_of_order_buf.find(actual_seq) == out_of_order_buf.end() ||
-        out_of_order_buf[actual_seq].size() < actual_len) {
-        out_of_order_buf[actual_seq] = std::vector<uint8_t>(actual_payload, actual_payload + actual_len);
+    auto existing = out_of_order_buf.find(actual_seq);
+    if (existing == out_of_order_buf.end()) {
+        out_of_order_buf.emplace(
+            actual_seq, std::vector<uint8_t>(actual_payload, actual_payload + actual_len));
+    } else if (existing->second.size() < actual_len) {
+        existing->second.assign(actual_payload, actual_payload + actual_len);
     }
 
     // Drain contiguous segments, trimming any bytes already acknowledged.
@@ -51,12 +60,25 @@ void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len
             break;
         }
     }
+
+    consume_pending_fin();
 }
 
-bool ReceiveBuffer::consume_fin(uint32_t seq) {
-    if (seq != rcv_nxt) return false;
-    ++rcv_nxt;
-    return true;
+void ReceiveBuffer::note_fin(uint32_t seq) {
+    if (received_fin) return;
+    if (!pending_fin) {
+        pending_fin_seq = seq;
+        pending_fin = true;
+    }
+    consume_pending_fin();
+}
+
+void ReceiveBuffer::consume_pending_fin() {
+    if (pending_fin && pending_fin_seq == rcv_nxt) {
+        ++rcv_nxt;
+        pending_fin = false;
+        received_fin = true;
+    }
 }
 
 uint32_t ReceiveBuffer::get_ack_num() const {

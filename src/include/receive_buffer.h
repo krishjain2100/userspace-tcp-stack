@@ -13,6 +13,9 @@ struct SeqLess {
 class ReceiveBuffer {
 private:
     uint32_t rcv_nxt; // The exact sequence number we expect to receive next
+    uint32_t pending_fin_seq;
+    bool pending_fin;
+    bool received_fin;
 
     // T12 Requirement: Buffers out-of-order packets.
     // Sequence-number ordering must account for wraparound.
@@ -20,6 +23,8 @@ private:
 
     // T11 Requirement: Data that is perfectly ordered and ready for the HTTP application
     std::vector<uint8_t> in_order_data;
+
+    void consume_pending_fin();
 
 public:
     ReceiveBuffer();
@@ -30,7 +35,8 @@ public:
     // T11 & T12: Ingests raw payload, sorts it, and advances the ACK number if contiguous
     void add_segment(uint32_t seq, const uint8_t* payload, size_t len);
 
-    bool consume_fin(uint32_t seq);
+    void note_fin(uint32_t seq);
+    bool fin_received() const { return received_fin; }
 
     // Returns the cumulative ACK number to place in outgoing TCP headers
     uint32_t get_ack_num() const;

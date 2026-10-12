@@ -18,21 +18,18 @@ TcpConnection::TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t 
       src_ip_str(s_ip), src_ip_raw(0), src_port(s_port),
       dest_ip_str(d_ip), dest_ip_raw(0), dest_port(d_port),
       local_isn(0), peer_mss(536), ip_id(0),
-      handshake_start_time{}, last_packet_sent_time{}, fin_sent_time{},
-      last_flags_sent(0), fin_sent(false), fin_rcvd(false),
-      pending_fin_valid(false), peer_fin_seq(0), local_fin_seq(0) {
+      phase_start{}, last_packet_sent_time{}, fin_sent(false) {
 
     inet_pton(AF_INET, src_ip_str.c_str(), &src_ip_raw);
     inet_pton(AF_INET, dest_ip_str.c_str(), &dest_ip_raw);
 
     local_isn = generate_isn();
-    send_buf.init(local_isn + 1, peer_mss);
     ip_id = generate_isn() & 0xFFFF;
 }
 
 void TcpConnection::connect() {
     state = TcpState::SYN_SENT;
-    handshake_start_time = std::chrono::steady_clock::now();
+    phase_start = std::chrono::steady_clock::now();
     build_and_send_packet(0x02);
 }
 
@@ -77,14 +74,12 @@ void TcpConnection::maybe_send_fin() {
     }
 
     disconnect_pending = false;
-    local_fin_seq = send_buf.get_send_nxt();
     fin_sent = true;
     state = state == TcpState::ESTABLISHED ? TcpState::FIN_WAIT_1
                                            : TcpState::LAST_ACK;
-    build_and_send_packet_explicit(0x11, local_fin_seq,
+    build_and_send_packet_explicit(0x11, send_buf.get_send_nxt(),
                                    recv_buf.get_ack_num());
-    fin_sent_time = std::chrono::steady_clock::now();
-    handshake_start_time = fin_sent_time;
+    phase_start = std::chrono::steady_clock::now();
 }
 
 void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
@@ -187,7 +182,7 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
         recv_buf.init(peer_seq + 1);
         send_buf.init(local_isn + 1, peer_mss);
         state = TcpState::SYN_RCVD;
-        handshake_start_time = std::chrono::steady_clock::now();
+        phase_start = std::chrono::steady_clock::now();
         build_and_send_packet_explicit(0x12, local_isn,
                                        recv_buf.get_ack_num());
         return;
@@ -223,7 +218,7 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
     }
 
     const bool local_fin_acked =
-        fin_sent && peer_ack == local_fin_seq + 1;
+        fin_sent && peer_ack == current_send_seq();
     bool fast_retransmit = false;
     if (flags & 0x10) {
         const uint32_t send_max = send_buf.get_send_max();
@@ -255,7 +250,7 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
     const bool has_payload = payload_len > 0;
     const bool has_fin = (flags & 0x01) != 0;
     const bool need_ack = has_payload || has_fin;
-    bool consumed_fin = false;
+    const bool fin_was_received = recv_buf.fin_received();
 
     if (has_payload) {
         const uint8_t* payload = buffer + ip_header_len + tcp_header_len;
@@ -263,19 +258,10 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
     }
 
     if (has_fin) {
-        const uint32_t received_fin_seq = peer_seq + payload_len;
-        if (!fin_rcvd && !pending_fin_valid) {
-            peer_fin_seq = received_fin_seq;
-            pending_fin_valid = true;
-        }
+        recv_buf.note_fin(peer_seq + payload_len);
     }
 
-    if (pending_fin_valid &&
-        recv_buf.consume_fin(peer_fin_seq)) {
-        pending_fin_valid = false;
-        fin_rcvd = true;
-        consumed_fin = true;
-    }
+    const bool consumed_fin = !fin_was_received && recv_buf.fin_received();
 
     if (consumed_fin) {
         if (state == TcpState::ESTABLISHED) {
@@ -298,8 +284,7 @@ void TcpConnection::parse_packet(const uint8_t* buffer, size_t length) {
 
 void TcpConnection::build_and_send_packet(uint8_t flags, const uint8_t* payload, size_t payload_len) {
     const uint32_t seq = (flags & 0x02) ? local_isn : current_send_seq();
-    build_and_send_packet_explicit(flags, seq, recv_buf.get_ack_num(),
-                                   payload, payload_len);
+    build_and_send_packet_explicit(flags, seq, recv_buf.get_ack_num(), payload, payload_len);
 }
 
 void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, uint32_t ack, const uint8_t* payload, size_t payload_len) {
@@ -367,7 +352,6 @@ void TcpConnection::build_and_send_packet_explicit(uint8_t flags, uint32_t seq, 
 
     socket.send_packet(packet, total_packet_len, dest_ip_str);
 
-    last_flags_sent = flags;
     last_packet_sent_time = std::chrono::steady_clock::now();
 
     delete[] packet;
@@ -377,27 +361,25 @@ void TcpConnection::check_timeouts() {
     if (state == TcpState::CLOSED || state == TcpState::LISTEN) return;
 
     auto now = std::chrono::steady_clock::now();
-    auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - handshake_start_time).count();
+    auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - phase_start).count();
     auto ms_since_last = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_packet_sent_time).count();
 
     if (state == TcpState::SYN_SENT || state == TcpState::SYN_RCVD) {
         if (total_ms >= 7000) state = TcpState::CLOSED;
-        else if (ms_since_last >= 900) build_and_send_packet(last_flags_sent);
+        else if (ms_since_last >= 900) {
+            const uint8_t syn_flags = state == TcpState::SYN_SENT ? 0x02 : 0x12;
+            build_and_send_packet_explicit(syn_flags, local_isn, recv_buf.get_ack_num());
+        }
     }
     else if (state == TcpState::ESTABLISHED || state == TcpState::CLOSE_WAIT) {
         bool abort = false;
-        if (send_buf.check_timeouts(abort)) {
-            flush_send_buffer();
-        }
+        if (send_buf.check_timeouts(abort)) flush_send_buffer();
         if (abort) state = TcpState::CLOSED;
     }
     else if (state == TcpState::FIN_WAIT_1 || state == TcpState::FIN_WAIT_2 || state == TcpState::LAST_ACK || state == TcpState::CLOSING) {
         if (total_ms >= 1800) state = TcpState::CLOSED;
-        else if ((state == TcpState::FIN_WAIT_1 || state == TcpState::LAST_ACK || state == TcpState::CLOSING) &&
-                 std::chrono::duration_cast<std::chrono::milliseconds>(now - fin_sent_time).count() >= 500) {
-            build_and_send_packet_explicit(0x11, local_fin_seq,
-                                           recv_buf.get_ack_num());
-            fin_sent_time = now;
+        else if ((state == TcpState::FIN_WAIT_1 || state == TcpState::LAST_ACK || state == TcpState::CLOSING) && ms_since_last >= 500) {
+            build_and_send_packet_explicit(0x11, send_buf.get_send_nxt(), recv_buf.get_ack_num());
         }
     }
 }
