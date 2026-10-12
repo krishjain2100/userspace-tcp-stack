@@ -16,7 +16,7 @@ Logger::~Logger() {
 }
 
 void Logger::open(const std::string& filename) {
-    // FIX 6: Use std::ios::trunc to prevent log pollution between test runs
+    // Start each log file fresh for consistent packet logs.
     log_file.open(filename, std::ios::out | std::ios::trunc);
     if (log_file.is_open()) {
         active = true;

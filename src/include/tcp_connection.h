@@ -29,12 +29,12 @@ private:
 
     // --- The 4-Tuple ---
     std::string src_ip_str;
-    uint32_t    src_ip_raw;
-    uint16_t    src_port;
+    uint32_t src_ip_raw;
+    uint16_t src_port;
 
     std::string dest_ip_str;
-    uint32_t    dest_ip_raw;
-    uint16_t    dest_port;
+    uint32_t dest_ip_raw;
+    uint16_t dest_port;
 
     // --- Sequence & Acknowledgment Tracking ---
     uint32_t seq_num;
@@ -48,6 +48,7 @@ private:
     // --- Handshake Timers ---
     std::chrono::steady_clock::time_point handshake_start_time;
     std::chrono::steady_clock::time_point last_packet_sent_time;
+    std::chrono::steady_clock::time_point fin_sent_time;
     uint8_t last_flags_sent;
 
     // --- Phase 4: Data Buffers ---
@@ -60,12 +61,7 @@ private:
     bool disconnect_pending = false;
 
 public:
-    TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t s_port,
-                  const std::string& d_ip, uint16_t d_port);
-
-    void connect();
-    void listen();
-    void disconnect();
+    TcpConnection(RawSocket& sock, const std::string& s_ip, uint16_t s_port, const std::string& d_ip, uint16_t d_port);
 
     void parse_packet(const uint8_t* buffer, size_t length);
 
@@ -75,7 +71,11 @@ public:
     void check_timeouts();
 
     // Application Layer Interface
+    void connect();
+    void listen();
+    void disconnect();
     void send_data(const uint8_t* data, size_t len);
+    size_t queued_bytes() const { return send_buf.queued_bytes(); }
     std::vector<uint8_t> receive_data();
 
     TcpState get_state() const { return state; }

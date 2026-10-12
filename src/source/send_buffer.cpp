@@ -1,13 +1,19 @@
 #include <iostream>
 #include "../include/send_buffer.h"
 
-SendBuffer::SendBuffer() : send_una(0), send_nxt(0), peer_window(65535),
+SendBuffer::SendBuffer() : send_una(0), send_nxt(0), recover(0), peer_window(65535),
                            eff_mss(1460), cwnd(1460), ssthresh(65535),
-                           dup_ack_count(0), timer_running(false) {}
+                           dup_ack_count(0), in_fast_recovery(false),
+                           in_rto_recovery(false),
+                           timer_running(false) {}
 
 void SendBuffer::init(uint32_t isn_plus_one, uint16_t peer_mss) {
     send_una = isn_plus_one;
     send_nxt = isn_plus_one;
+    recover = isn_plus_one;
+    in_fast_recovery = false;
+    in_rto_recovery = false;
+    dup_ack_count = 0;
     eff_mss = std::min((uint16_t)1460, peer_mss);
     cwnd = eff_mss;
     ssthresh = 65535;
@@ -33,6 +39,7 @@ std::vector<OutgoingSegment> SendBuffer::get_packets_to_send() {
         if (buffered_unacked == 0) break;
 
         uint32_t chunk_size = std::min({available_space, buffered_unacked, (uint32_t)eff_mss});
+        if (chunk_size < eff_mss && chunk_size < buffered_unacked) break;
 
         OutgoingSegment seg;
         seg.seq = send_nxt;
@@ -51,35 +58,61 @@ std::vector<OutgoingSegment> SendBuffer::get_packets_to_send() {
     return packets;
 }
 
-bool SendBuffer::handle_ack(uint32_t ack_num, uint32_t advertised_window, size_t payload_len) {
+bool SendBuffer::handle_ack(uint32_t ack_num, uint32_t advertised_window,
+                            size_t payload_len, uint8_t tcp_flags) {
     int32_t diff = ack_num - send_una;
     int32_t diff_nxt = ack_num - send_nxt;
 
     if (diff_nxt > 0) return false;
 
-    peer_window = advertised_window;
+    if (diff >= 0) {
+        peer_window = advertised_window;
+    }
 
     if (diff > 0) {
+        const bool was_in_fast_recovery = in_fast_recovery;
         data_buffer.erase(data_buffer.begin(), data_buffer.begin() + diff);
         send_una = ack_num;
         last_ack_time = std::chrono::steady_clock::now();
         dup_ack_count = 0;
 
-        if (cwnd < ssthresh) cwnd += eff_mss;
-        else cwnd += ((double)eff_mss * eff_mss) / cwnd;
+        const bool partial_recovery_ack =
+            (in_fast_recovery || in_rto_recovery) &&
+            static_cast<int32_t>(ack_num - recover) < 0;
+        if (in_fast_recovery) {
+            if (!partial_recovery_ack) {
+                in_fast_recovery = false;
+            }
+        }
+        if (in_rto_recovery && !partial_recovery_ack) {
+            in_rto_recovery = false;
+        }
+        if (!was_in_fast_recovery) {
+            if (cwnd < ssthresh) {
+                cwnd += std::min(diff, static_cast<int32_t>(eff_mss));
+            } else {
+                cwnd += eff_mss * static_cast<double>(diff) / cwnd;
+            }
+        }
 
         if (send_una == send_nxt) timer_running = false;
         else rto_timer = std::chrono::steady_clock::now();
 
-        return false;
+        return partial_recovery_ack;
     }
-    else if (diff == 0 && send_una != send_nxt && payload_len == 0) {
-        dup_ack_count++;
-        if (dup_ack_count == 3) {
-            // std::cerr muted to pass strict autograder stdout/stderr checks
+    else if (diff == 0 && send_una != send_nxt && payload_len == 0 &&
+             (tcp_flags & (0x02 | 0x01)) == 0) {
+        if (!in_fast_recovery) {
+            dup_ack_count++;
+        }
+        if (!in_fast_recovery && !in_rto_recovery && dup_ack_count == 3 &&
+            static_cast<int32_t>(ack_num - recover) >= 0) {
+            // Reduce the congestion window and enter fast recovery.
             double flight_size = send_nxt - send_una;
             ssthresh = std::max(std::min(cwnd, flight_size) / 2.0, (double)(2 * eff_mss));
             cwnd = ssthresh;
+            recover = send_nxt;
+            in_fast_recovery = true;
             return true;
         }
     }
@@ -104,6 +137,9 @@ bool SendBuffer::check_timeouts(bool& abort_connection) {
         ssthresh = std::max(std::min(cwnd, flight_size) / 2.0, (double)(2 * eff_mss));
         cwnd = eff_mss;
         dup_ack_count = 0;
+        in_fast_recovery = false;
+        recover = send_nxt;
+        in_rto_recovery = true;
         rto_timer = now;
         return true;
     }
@@ -114,7 +150,7 @@ OutgoingSegment SendBuffer::get_retransmission_segment() {
     OutgoingSegment seg;
     seg.seq = send_una;
 
-    // FIX: Restrict retransmission to bytes we have ACTUALLY sent, preventing sequence overrun
+    // Retransmit only bytes already sent and not yet acknowledged.
     uint32_t flight = send_nxt - send_una;
     uint32_t chunk_size = std::min({(uint32_t)eff_mss, (uint32_t)data_buffer.size(), flight});
     seg.payload = std::vector<uint8_t>(data_buffer.begin(), data_buffer.begin() + chunk_size);

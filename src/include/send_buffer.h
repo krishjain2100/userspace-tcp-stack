@@ -15,6 +15,7 @@ class SendBuffer {
 private:
     uint32_t send_una; // Oldest unacknowledged sequence number
     uint32_t send_nxt; // The sequence number for the NEXT byte we will send
+    uint32_t recover;  // High sequence number sent when fast recovery begins
 
     // Deque allows us to efficiently drop acknowledged bytes from the front
     std::deque<uint8_t> data_buffer;
@@ -27,6 +28,8 @@ private:
     double cwnd;
     double ssthresh;
     uint32_t dup_ack_count;
+    bool in_fast_recovery;
+    bool in_rto_recovery;
 
     // Timer Variables (T10 Requirement)
     std::chrono::steady_clock::time_point rto_timer;
@@ -46,12 +49,13 @@ public:
     std::vector<OutgoingSegment> get_packets_to_send();
 
     // Updates the window. Returns true if a Fast Retransmit (3 dup ACKs) is triggered.
-    bool handle_ack(uint32_t ack_num, uint32_t advertised_window, size_t payload_len);
+    bool handle_ack(uint32_t ack_num, uint32_t advertised_window, size_t payload_len, uint8_t tcp_flags);
 
     // Checks the 1s and 10s timers. Returns true if a normal timeout retransmission is needed.
     bool check_timeouts(bool& abort_connection);
 
     bool is_done() const { return data_buffer.empty(); }
+    size_t queued_bytes() const { return data_buffer.size(); }
 
     // Fetches the exact oldest unacknowledged segment when a drop is detected
     OutgoingSegment get_retransmission_segment();

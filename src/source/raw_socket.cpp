@@ -34,7 +34,7 @@ bool RawSocket::open_socket() {
     /*
      * CRITICAL REQUIREMENT: IP_HDRINCL
      * This socket option explicitly tells the Linux kernel: "Do NOT prepend your own IPv4 header.
-     * I have already built the complete IPv4 header myself." Failing to set this breaks T1[cite: 17, 21].
+     * I have already built the complete IPv4 header myself." Failing to set this breaks T1.
      */
     int opt = 1;
     if (setsockopt(sock_fd, IPPROTO_IP, IP_HDRINCL, &opt, sizeof(opt)) < 0) {

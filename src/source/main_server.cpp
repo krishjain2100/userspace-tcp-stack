@@ -80,6 +80,9 @@ int main(int argc, char* argv[]) {
 
         std::vector<uint8_t> http_buffer;
         bool http_response_sent = false;
+        bool file_response_streaming = false;
+        bool file_response_finished = false;
+        std::ifstream response_file;
         auto connection_start = std::chrono::steady_clock::now();
         bool handshake_finished = false;
 
@@ -113,6 +116,7 @@ int main(int argc, char* argv[]) {
                 auto now = std::chrono::steady_clock::now();
                 if (std::chrono::duration_cast<std::chrono::seconds>(now - connection_start).count() >= 10) {
                     std::cerr << "10s HTTP head timeout. Closing connection.\n";
+                    http_response_sent = true;
                     connection.disconnect();
                     continue;
                 }
@@ -122,14 +126,15 @@ int main(int argc, char* argv[]) {
                     http_buffer.insert(http_buffer.end(), new_data.begin(), new_data.end());
                 }
 
-                // THE FIX: Enforce 16KB max request-head limit so attackers cannot endlessly fill your RAM.
+                // Limit buffered request heads to 16 KiB.
                 if (http_buffer.size() > 16384) {
                     std::cerr << "Request head too large. Dropping.\n";
+                    http_response_sent = true;
                     connection.disconnect();
                     continue;
                 }
 
-                // THE FIX: Wrap the entire parsing block in a try/catch so massive files (bad_alloc) drop safely instead of crashing.
+                // Drop the connection if request processing or response allocation fails.
                 try {
                     std::string current_str(http_buffer.begin(), http_buffer.end());
                     size_t header_end = current_str.find("\r\n\r\n");
@@ -198,11 +203,9 @@ int main(int argc, char* argv[]) {
                                                 status_code = 404; status_msg = "Not Found";
                                             } else {
                                                 if (method == "GET") {
-                                                    std::ifstream file(filepath, std::ios::binary);
-                                                    if (!file.is_open()) {
+                                                    response_file.open(filepath, std::ios::binary);
+                                                    if (!response_file.is_open()) {
                                                         status_code = 404; status_msg = "Not Found";
-                                                    } else {
-                                                        response_body = std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
                                                     }
                                                 }
                                                 content_len_val = path_stat.st_size;
@@ -236,11 +239,51 @@ int main(int argc, char* argv[]) {
                         http_response_sent = true;
 
                         std::cerr << "Served HTTP " << status_code << ". Initiating teardown.\n";
-                        connection.disconnect();
+                        file_response_streaming =
+                            status_code == 200 && method == "GET";
+                        if (!file_response_streaming) {
+                            if (response_file.is_open()) response_file.close();
+                            connection.disconnect();
+                        }
                     }
                 } catch (...) {
                     std::cerr << "Server caught memory allocation/processing exception. Dropping client.\n";
+                    http_response_sent = true;
+                    if (response_file.is_open()) response_file.close();
                     connection.disconnect();
+                }
+            }
+
+            if (file_response_streaming && is_connected) {
+                constexpr size_t max_queued_bytes = 256 * 1024;
+                uint8_t body_chunk[16384];
+                while (connection.queued_bytes() < max_queued_bytes &&
+                       !file_response_finished) {
+                    const size_t read_size = std::min(
+                        sizeof(body_chunk),
+                        max_queued_bytes - connection.queued_bytes());
+                    response_file.read(reinterpret_cast<char*>(body_chunk),
+                                       static_cast<std::streamsize>(read_size));
+                    const std::streamsize bytes_read = response_file.gcount();
+                    if (response_file.bad() ||
+                        (response_file.fail() && !response_file.eof())) {
+                        std::cerr << "Failed while reading response file. Dropping client.\n";
+                        file_response_streaming = false;
+                        response_file.close();
+                        connection.disconnect();
+                        break;
+                    }
+
+                    if (bytes_read > 0) {
+                        connection.send_data(body_chunk,
+                            static_cast<size_t>(bytes_read));
+                    }
+                    if (response_file.eof()) {
+                        file_response_finished = true;
+                        file_response_streaming = false;
+                        response_file.close();
+                        connection.disconnect();
+                    }
                 }
             }
         }

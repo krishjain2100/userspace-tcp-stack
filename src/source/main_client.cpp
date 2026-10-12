@@ -8,6 +8,7 @@
 #include <random>
 #include <chrono>
 #include <algorithm>
+#include <cctype>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
@@ -70,31 +71,54 @@ int main(int argc, char* argv[]) {
     if (!log_file.empty()) packet_logger.open(log_file);
 
     ParsedUrl target = {"", "", 80, "/"};
-    // FIX: Removed 's?' to reject https URLs with exit 2
-    std::regex url_regex(R"(^http://([^:/?]+)(?::(\d+))?(.*)$)", std::regex_constants::icase);
-    std::smatch match;
-
-    if (std::regex_match(url, match, url_regex)) {
-        std::string hostname = match[1].str();
-        target.raw_host = hostname;
-        target.ip = resolve_hostname(hostname);
-
-        if (match[2].matched) {
-            try {
-                int p = std::stoi(match[2].str());
-                if (p <= 0 || p > 65535) return 2;
-                target.port = p;
-            } catch (...) { return 2; }
-            target.raw_host += ":" + match[2].str();
+    constexpr char scheme[] = "http://";
+    if (url.size() < sizeof(scheme) - 1) return 2;
+    for (size_t i = 0; i < sizeof(scheme) - 1; ++i) {
+        if (std::tolower(static_cast<unsigned char>(url[i])) != scheme[i]) {
+            return 2;
         }
+    }
 
-        std::string path_str = match[3].str();
-        if (path_str.empty() || path_str[0] != '/') {
-            target.path = "/" + path_str;
-        } else {
-            target.path = path_str;
+    const size_t authority_start = sizeof(scheme) - 1;
+    const size_t path_start = url.find_first_of("/?", authority_start);
+    const size_t authority_end =
+        path_start == std::string::npos ? url.size() : path_start;
+    const size_t port_separator = url.find(':', authority_start);
+    const size_t host_end =
+        port_separator != std::string::npos && port_separator < authority_end
+            ? port_separator
+            : authority_end;
+    if (host_end == authority_start) return 2;
+
+    const std::string hostname = url.substr(authority_start,
+                                            host_end - authority_start);
+    target.raw_host = hostname;
+    if (host_end < authority_end) {
+        const size_t port_start = host_end + 1;
+        if (port_start == authority_end) return 2;
+        for (size_t i = port_start; i < authority_end; ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(url[i]))) return 2;
         }
-    } else {
+        try {
+            const unsigned long port = std::stoul(url.substr(port_start,
+                                                             authority_end - port_start));
+            if (port == 0 || port > 65535) return 2;
+            target.port = static_cast<uint16_t>(port);
+        } catch (...) {
+            return 2;
+        }
+        target.raw_host += ":" + url.substr(port_start,
+                                            authority_end - port_start);
+    }
+
+    target.ip = resolve_hostname(hostname);
+    if (path_start != std::string::npos) {
+        target.path = url[path_start] == '/'
+                          ? url.substr(path_start)
+                          : "/" + url.substr(path_start);
+    }
+
+    if (target.path.empty()) {
         return 2;
     }
 
@@ -182,6 +206,13 @@ int main(int argc, char* argv[]) {
                 std::string current_str(http_buffer.begin(), http_buffer.end());
                 size_t header_end = current_str.find("\r\n\r\n");
 
+                if (header_end == std::string::npos && http_buffer.size() > 16384) {
+                    return 2;
+                }
+                if (header_end != std::string::npos && header_end > 16384) {
+                    return 2;
+                }
+
                 if (header_end != std::string::npos) {
                     std::string headers = current_str.substr(0, header_end);
                     std::string status_line = headers.substr(0, headers.find("\r\n"));
@@ -189,7 +220,7 @@ int main(int argc, char* argv[]) {
                     std::cerr << status_line << "\n";
 
                     std::smatch status_match;
-                    // FIX: Anchor status line regex to the start of the string
+                    // Require a valid HTTP status line at the start of the response.
                     if (std::regex_search(status_line, status_match, std::regex(R"(^HTTP/1\.[01]\s+(\d{3}))"))) {
                         try { http_status_code = std::stoi(status_match[1].str()); }
                         catch (...) { return 2; }
@@ -245,8 +276,13 @@ int main(int argc, char* argv[]) {
                             break;
                         }
 
-                        // FIX: Ensure chunk size doesn't exceed current buffer to prevent out of bounds
-                        if (crlf_pos + 2 + chunk_size + 2 > http_buffer.size()) break;
+                        // Wait until the full chunk and trailing CRLF are available.
+                        const size_t chunk_data_pos = crlf_pos + 2;
+                        if (chunk_data_pos > http_buffer.size() ||
+                            http_buffer.size() - chunk_data_pos < 2 ||
+                            chunk_size > http_buffer.size() - chunk_data_pos - 2) {
+                            break;
+                        }
 
                         if (!out_file.empty()) {
                             output_file.write(reinterpret_cast<const char*>(http_buffer.data() + crlf_pos + 2), chunk_size);
@@ -286,8 +322,8 @@ int main(int argc, char* argv[]) {
                 }
             }
 
-            // FIX: Moved the early close check strictly BELOW the parsing logic so trailing data isn't dropped!
-            if (!http_transfer_complete && (connection.get_state() == TcpState::CLOSE_WAIT) && http_buffer.empty()) {
+            // Detect incomplete framed bodies after consuming all currently buffered data.
+            if (!http_transfer_complete && connection.get_state() == TcpState::CLOSE_WAIT) {
                 if (has_content_length && content_length > 0) return 2;
                 if (is_chunked) return 2;
             }

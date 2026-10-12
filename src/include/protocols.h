@@ -15,39 +15,39 @@
 struct ipv4_header {
     // We combine Version (4 bits) and Internet Header Length (4 bits) into one byte
     // to avoid compiler endianness issues with C++ bitfields.
-    uint8_t  version_ihl;
+    uint8_t version_ihl;
 
-    uint8_t  tos;           // Type of Service (Usually 0)
-    uint16_t tot_len;       // Total length of IP datagram (IP Header + TCP Header + Payload)
+    uint8_t tos;           // Type of Service (Usually 0)
+    uint16_t tot_len;      // Total length of IP datagram (IP Header + TCP Header + Payload)
 
     // T1 Requirement: The identification field must be non-zero.
     uint16_t id;
 
-    uint16_t frag_off;      // Fragment offset (we set this to 'Don't Fragment')
-    uint8_t  ttl;           // Time to Live (e.g., 64 hops)
-    uint8_t  protocol;      // Next level protocol (6 for TCP)
+    uint16_t frag_off;     // Fragment offset (we set this to 'Don't Fragment')
+    uint8_t ttl;           // Time to Live (e.g., 64 hops)
+    uint8_t protocol;      // Next level protocol (6 for TCP)
 
     // T1 Requirement: Build the complete IPv4 header yourself, including its checksum.
     uint16_t check;
 
-    uint32_t saddr;         // Source IP Address
-    uint32_t daddr;         // Destination IP Address
+    uint32_t saddr;        // Source IP Address
+    uint32_t daddr;        // Destination IP Address
 } PACKED;
 
 // TCP Header (Exactly 20 bytes base size)
 struct tcp_header {
-    uint16_t source;        // Source Port
-    uint16_t dest;          // Destination Port
+    uint16_t source;       // Source Port
+    uint16_t dest;         // Destination Port
 
     // T6 Requirement: Choose a random initial sequence number.
     uint32_t seq;
-    uint32_t ack_seq;       // Acknowledgment Number
+    uint32_t ack_seq;
 
     // We combine Data Offset (Header size) and Reserved bits into one byte
-    uint8_t  doff_res1;
+    uint8_t doff_res1;
 
     // TCP Flags (FIN, SYN, RST, PSH, ACK, URG)
-    uint8_t  flags;
+    uint8_t flags;
 
     // T11 Requirement: Advertise a fixed window of 65535.
     uint16_t window;
@@ -55,7 +55,7 @@ struct tcp_header {
     // T2 Requirement: Build the complete TCP header yourself, including its checksum.
     uint16_t check;
 
-    uint16_t urg_ptr;       // Urgent Pointer (Unused, always 0)
+    uint16_t urg_ptr; // Urgent Pointer (Unused, always 0)
 } PACKED;
 
 /*
@@ -66,9 +66,9 @@ struct tcp_header {
  * math engine in utils.cpp.
  */
 struct tcp_pseudo_header {
-    uint32_t saddr;         // Source IP
-    uint32_t daddr;         // Destination IP
-    uint8_t  reserved;      // Always 0
-    uint8_t  protocol;      // Always 6 (TCP)
-    uint16_t tcp_length;    // Length of the TCP Header + TCP Options + Data Payload
+    uint32_t saddr;        // Source IP
+    uint32_t daddr;        // Destination IP
+    uint8_t reserved;      // Always 0
+    uint8_t protocol;      // Always 6 (TCP)
+    uint16_t tcp_length;   // Length of the TCP Header + TCP Options + Data Payload
 } PACKED;

@@ -4,13 +4,19 @@
 #include <vector>
 #include <cstddef>
 
+struct SeqLess {
+    bool operator()(uint32_t a, uint32_t b) const {
+        return static_cast<int32_t>(a - b) < 0;
+    }
+};
+
 class ReceiveBuffer {
 private:
     uint32_t rcv_nxt; // The exact sequence number we expect to receive next
 
     // T12 Requirement: Buffers out-of-order packets.
-    // std::map automatically sorts them by sequence number.
-    std::map<uint32_t, std::vector<uint8_t>> out_of_order_buf;
+    // Sequence-number ordering must account for wraparound.
+    std::map<uint32_t, std::vector<uint8_t>, SeqLess> out_of_order_buf;
 
     // T11 Requirement: Data that is perfectly ordered and ready for the HTTP application
     std::vector<uint8_t> in_order_data;
