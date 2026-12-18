@@ -1,8 +1,9 @@
-#include <iostream>
 #include <cstring>
 #include <arpa/inet.h>
 #include <random>
 #include "../include/tcp_connection.h"
+#include "../include/protocols.h"
+#include "../include/send_buffer.h"
 #include "../include/utils.h"
 #include "../include/logger.h"
 

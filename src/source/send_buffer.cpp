@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "../include/send_buffer.h"
 #include "../include/protocols.h"
 

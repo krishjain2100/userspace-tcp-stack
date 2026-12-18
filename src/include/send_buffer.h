@@ -3,7 +3,6 @@
 #include <deque>
 #include <chrono>
 #include <vector>
-#include <algorithm>
 
 struct OutgoingSegment {
     uint32_t seq;
