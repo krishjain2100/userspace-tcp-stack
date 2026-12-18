@@ -39,6 +39,43 @@ know about these connections and would otherwise reset them. The rule stays unti
 
 Client exit codes: `0` complete 2xx response, `1` complete response with another status, `2` anything else.
 
+## Results
+
+Measured on 19 December 2026 in an Ubuntu 22.04 container, with the four machines below as network
+namespaces on one computer.
+
+**Correctness:** 114 unit checks, 32 TCP simulation checks and 46 end-to-end checks pass. The
+end-to-end checks use real raw sockets against curl, wget and Python's web server, and include
+1 MB downloads that arrive intact with 2% packet loss in each direction plus reordering.
+
+**Loss recovery:** time to send 1 MB over a simulated 10 Mbit/s link with a 20 ms round trip. Each
+row is one fixed loss pattern; random loss varies a lot with which packets are lost.
+
+| Condition | Time |
+|---|---|
+| No loss | 0.90 s |
+| 10-packet router queue | 1.41 s |
+| 20 packets lost in a row | 1.28 s |
+| 2% random loss | 5.39 s |
+| 5% random loss | 15.89 s |
+
+**Sharing a link with curl:** combined share of this client and server while the same number of curl
+downloads (Linux TCP, CUBIC) use the same link. 50% is an equal split. Two 20-second runs each.
+
+| Link | Queue | Connections of each kind | Share, run 1 | Share, run 2 |
+|---|---|---|---|---|
+| 10 Mbit/s | 50 ms | 1 | 45% | 53% |
+| 10 Mbit/s | 50 ms | 2 | 48% | 53% |
+| 10 Mbit/s | 50 ms | 4 | 52% | 49% |
+| 20 Mbit/s | 50 ms | 1 | 36% | 47% |
+| 20 Mbit/s | 50 ms | 2 | 50% | 42% |
+| 20 Mbit/s | 50 ms | 4 | 48% | 56% |
+| 20 Mbit/s | 20 ms | 1 | 49% | 41% |
+| 50 Mbit/s | 50 ms | 2 | 31% | 37% |
+
+The share drops on the 50 Mbit/s link because, without window scaling, each connection is limited
+to 64 KB per round trip.
+
 ## Test network
 
 `netcfg/` configures four VMs (client, r1, r2, server) where requests and replies take different
