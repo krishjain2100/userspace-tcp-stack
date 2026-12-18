@@ -1,16 +1,25 @@
 CXX = g++
-CXXFLAGS = -std=c++17 -O2 -Wall
+CXXFLAGS = -std=c++17 -O2 -Wall -Wextra
 
-# Point to the source files inside the src/ directory
-CORE_SRC = src/source/tcp_connection.cpp src/source/send_buffer.cpp src/source/receive_buffer.cpp src/source/raw_socket.cpp src/source/logger.cpp src/source/utils.cpp
+SRC = src/source
+TCP_SRC = $(SRC)/tcp_connection.cpp $(SRC)/segment.cpp $(SRC)/send_buffer.cpp $(SRC)/receive_buffer.cpp $(SRC)/logger.cpp $(SRC)/utils.cpp
+NET_SRC = $(TCP_SRC) $(SRC)/raw_socket.cpp
+CLIENT_HTTP_SRC = $(SRC)/url.cpp $(SRC)/http_response_parser.cpp
+SERVER_HTTP_SRC = $(SRC)/http_request_handler.cpp
+HEADERS = $(wildcard src/include/*.h)
+
+.PHONY: all clean
 
 all: client_app server_app
 
-server_app: src/source/main_server.cpp $(CORE_SRC)
-	$(CXX) $(CXXFLAGS) src/source/main_server.cpp $(CORE_SRC) -o server_app
+client_app: $(SRC)/main_client.cpp $(CLIENT_HTTP_SRC) $(NET_SRC) $(HEADERS)
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 
-client_app: src/source/main_client.cpp $(CORE_SRC)
-	$(CXX) $(CXXFLAGS) src/source/main_client.cpp $(CORE_SRC) -o client_app
+server_app: $(SRC)/main_server.cpp $(SERVER_HTTP_SRC) $(NET_SRC) $(HEADERS)
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 
 clean:
-	rm -f server_app client_app *.log downloaded_file.* output.html
+	rm -f client_app server_app
+
+# Local-only test targets, if present
+-include tests/tests.mk

@@ -7,19 +7,19 @@
 #include "raw_socket.h"
 #include "receive_buffer.h"
 #include "send_buffer.h"
+#include "segment.h"
 
-// The core states of our custom TCP lifecycle
 enum class TcpState {
     CLOSED,
-    LISTEN,       // Server waiting for an incoming SYN
-    SYN_SENT,     // Client sent SYN, waiting for SYN-ACK
-    SYN_RCVD,     // Server received SYN, sent SYN-ACK, waiting for ACK
-    ESTABLISHED,  // Handshake complete, ready for data
-    CLOSE_WAIT,   // Peer sent FIN (half-close), but we are still sending data
-    FIN_WAIT_1,   // We sent a FIN, waiting for them to ACK it
-    FIN_WAIT_2,   // They ACKed our FIN, now waiting for their FIN
-    CLOSING,      // Simultaneous close: we both sent FINs at the same time
-    LAST_ACK      // We sent our FIN during CLOSE_WAIT, waiting for final ACK
+    LISTEN,       // waiting for SYN
+    SYN_SENT,     // sent SYN
+    SYN_RCVD,     // got SYN, sent SYN-ACK
+    ESTABLISHED,
+    CLOSE_WAIT,   // got FIN, can still send
+    FIN_WAIT_1,   // sent FIN
+    FIN_WAIT_2,   // our FIN acked, waiting for theirs
+    CLOSING,      // both sent FIN, ours not acked yet
+    LAST_ACK      // sent FIN after getting theirs
 };
 
 class TcpConnection {
@@ -27,7 +27,6 @@ private:
     RawSocket& socket;
     TcpState state;
 
-    // --- The 4-Tuple ---
     std::string src_ip_str;
     uint32_t src_ip_raw;
     uint16_t src_port;
@@ -38,16 +37,12 @@ private:
 
     uint32_t local_isn;
 
-    // --- Connection Parameters ---
-    const uint16_t our_mss = 1460;
     uint16_t peer_mss;
     uint16_t ip_id;
 
-    // --- Connection phase timers ---
     std::chrono::steady_clock::time_point phase_start;
     std::chrono::steady_clock::time_point last_packet_sent_time;
 
-    // --- Phase 4: Data Buffers ---
     ReceiveBuffer recv_buf;
     SendBuffer send_buf;
     bool fin_sent;
@@ -56,6 +51,14 @@ private:
     void flush_send_buffer();
     void maybe_send_fin();
     uint32_t current_send_seq() const;
+
+    bool is_for_this_connection(const Segment& segment) const;
+    void on_segment_in_listen(const Segment& segment);
+    void on_segment_in_syn_sent(const Segment& segment);
+    void on_segment_in_syn_rcvd(const Segment& segment);
+    void on_segment_in_open_connection(const Segment& segment);
+    void process_ack(const Segment& segment);
+    void process_payload_and_fin(const Segment& segment);
 
     bool disconnect_pending = false;
 
@@ -69,7 +72,6 @@ public:
 
     void check_timeouts();
 
-    // Application Layer Interface
     void connect();
     void listen();
     void disconnect();

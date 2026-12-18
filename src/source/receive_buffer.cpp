@@ -1,4 +1,5 @@
 #include "../include/receive_buffer.h"
+#include "../include/protocols.h"
 
 ReceiveBuffer::ReceiveBuffer()
     : rcv_nxt(0), pending_fin_seq(0), pending_fin(false), received_fin(false) {}
@@ -21,7 +22,7 @@ void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len
     if (diff_end <= 0) return;
 
     int32_t diff_start = static_cast<int32_t>(seq - rcv_nxt);
-    if (diff_start > 65535) return;
+    if (diff_start > RECEIVE_WINDOW) return;
 
     const uint8_t* actual_payload = payload;
     size_t actual_len = len;
@@ -34,7 +35,6 @@ void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len
         actual_seq = rcv_nxt;
     }
 
-    // Retain the duplicate segment that contains the longest contiguous tail.
     auto existing = out_of_order_buf.find(actual_seq);
     if (existing == out_of_order_buf.end()) {
         out_of_order_buf.emplace(
@@ -43,7 +43,6 @@ void ReceiveBuffer::add_segment(uint32_t seq, const uint8_t* payload, size_t len
         existing->second.assign(actual_payload, actual_payload + actual_len);
     }
 
-    // Drain contiguous segments, trimming any bytes already acknowledged.
     auto it = out_of_order_buf.begin();
     while (it != out_of_order_buf.end()) {
         int32_t start_dist = it->first - rcv_nxt;

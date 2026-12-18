@@ -1,8 +1,14 @@
-#include <iostream>
 #include "../include/send_buffer.h"
+#include "../include/protocols.h"
+
+namespace {
+constexpr int RTO_MS = 900;
+constexpr int NO_PROGRESS_GIVE_UP_S = 10;
+constexpr double INITIAL_SSTHRESH = 65535;
+}
 
 SendBuffer::SendBuffer() : send_una(0), send_nxt(0), send_max(0), recover(0), peer_window(65535),
-                           eff_mss(1460), cwnd(1460), ssthresh(65535),
+                           eff_mss(LOCAL_MSS), cwnd(LOCAL_MSS), ssthresh(INITIAL_SSTHRESH),
                            dup_ack_count(0), in_fast_recovery(false),
                            timer_running(false) {}
 
@@ -13,9 +19,9 @@ void SendBuffer::init(uint32_t isn_plus_one, uint16_t peer_mss) {
     recover = isn_plus_one;
     in_fast_recovery = false;
     dup_ack_count = 0;
-    eff_mss = std::min((uint16_t)1460, peer_mss);
+    eff_mss = std::min(LOCAL_MSS, peer_mss);
     cwnd = eff_mss;
-    ssthresh = 65535;
+    ssthresh = INITIAL_SSTHRESH;
     last_ack_time = std::chrono::steady_clock::now();
 }
 
@@ -38,7 +44,8 @@ std::vector<OutgoingSegment> SendBuffer::get_packets_to_send() {
         if (buffered_unacked == 0) break;
 
         uint32_t chunk_size = std::min({available_space, buffered_unacked, (uint32_t)eff_mss});
-        if (chunk_size < eff_mss && chunk_size < buffered_unacked) break;
+        // avoid tiny segments, unless the peer's window is tiny
+        if (chunk_size < eff_mss && chunk_size < buffered_unacked && bytes_in_flight > 0) break;
 
         OutgoingSegment seg;
         seg.seq = send_nxt;
@@ -66,6 +73,9 @@ bool SendBuffer::handle_ack(uint32_t ack_num, uint32_t advertised_window,
     int32_t diff_max = ack_num - send_max;
 
     if (diff_max > 0) return false;
+
+    // window updates are not dup ACKs
+    const bool window_unchanged = advertised_window == peer_window;
 
     if (diff >= 0) {
         peer_window = advertised_window;
@@ -104,14 +114,14 @@ bool SendBuffer::handle_ack(uint32_t ack_num, uint32_t advertised_window,
         return partial_recovery_ack;
     }
     else if (diff == 0 && send_una != send_max && payload_len == 0 &&
-             (tcp_flags & (0x02 | 0x01)) == 0) {
+             window_unchanged &&
+             (tcp_flags & (FLAG_SYN | FLAG_FIN)) == 0) {
         if (in_fast_recovery) {
             cwnd += eff_mss;
         } else {
             dup_ack_count++;
             if (dup_ack_count == 3 &&
                 static_cast<int32_t>(ack_num - recover) >= 0) {
-                // Reduce the congestion window and enter fast recovery.
                 double flight_size = send_max - send_una;
                 ssthresh = std::max(std::min(cwnd, flight_size) / 2.0,
                                     static_cast<double>(2 * eff_mss));
@@ -130,7 +140,7 @@ bool SendBuffer::check_timeouts(bool& abort_connection) {
     auto now = std::chrono::steady_clock::now();
 
     if (send_una != send_nxt || !data_buffer.empty()) {
-        if (std::chrono::duration_cast<std::chrono::seconds>(now - last_ack_time).count() >= 10) {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - last_ack_time).count() >= NO_PROGRESS_GIVE_UP_S) {
             abort_connection = true;
             return false;
         }
@@ -138,7 +148,7 @@ bool SendBuffer::check_timeouts(bool& abort_connection) {
         last_ack_time = now;
     }
 
-    if (timer_running && std::chrono::duration_cast<std::chrono::milliseconds>(now - rto_timer).count() >= 900) {
+    if (timer_running && std::chrono::duration_cast<std::chrono::milliseconds>(now - rto_timer).count() >= RTO_MS) {
         double flight_size = send_max - send_una;
         ssthresh = std::max(std::min(cwnd, flight_size) / 2.0, (double)(2 * eff_mss));
         cwnd = eff_mss;
@@ -156,7 +166,6 @@ OutgoingSegment SendBuffer::get_retransmission_segment() {
     OutgoingSegment seg;
     seg.seq = send_una;
 
-    // Retransmit only bytes already sent and not yet acknowledged.
     uint32_t flight = send_max - send_una;
     uint32_t chunk_size = std::min({(uint32_t)eff_mss, (uint32_t)data_buffer.size(), flight});
     seg.payload = std::vector<uint8_t>(data_buffer.begin(), data_buffer.begin() + chunk_size);

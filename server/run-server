@@ -1,7 +1,6 @@
 #!/bin/bash
 
-# 1. Muzzle the kernel on the server side
-iptables -C OUTPUT -p tcp --tcp-flags RST RST -j DROP 2>/dev/null || iptables -A OUTPUT -p tcp --tcp-flags RST RST -j DROP
+# stop the kernel from resetting our connections
+iptables -C OUTPUT -p tcp --tcp-flags RST RST -j DROP >/dev/null 2>&1 || iptables -A OUTPUT -p tcp --tcp-flags RST RST -j DROP >/dev/null 2>&1
 
-# 2. Use exec and dynamic pathing to run the server binary from anywhere
 exec "$(dirname "$0")/../server_app" "$@"

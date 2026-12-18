@@ -1,0 +1,17 @@
+# Build output
+/client_app
+/server_app
+*.o
+
+# Logs, captures and downloads
+*.log
+*.pcap
+*.bin
+
+# VM images
+*.iso
+
+.DS_Store
+
+# Kept local
+/tests/
