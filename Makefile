@@ -21,5 +21,4 @@ server_app: $(SRC)/main_server.cpp $(SERVER_HTTP_SRC) $(NET_SRC) $(HEADERS)
 clean:
 	rm -f client_app server_app
 
-# Local-only test targets, if present
--include tests/tests.mk
+include tests/tests.mk

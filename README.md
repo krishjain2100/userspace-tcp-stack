@@ -39,6 +39,18 @@ know about these connections and would otherwise reset them. The rule stays unti
 
 Client exit codes: `0` complete 2xx response, `1` complete response with another status, `2` anything else.
 
+## Test
+
+    make test             # unit tests and TCP simulation; a few seconds, no root or Linux needed
+    make test-e2e         # real programs over raw sockets; needs Docker
+    make test-bandwidth   # sharing a link with curl; needs Docker, takes about 4 minutes
+
+* **Unit tests** check URL and HTTP parsing, packet decoding, and the send and receive buffers.
+* **The TCP simulation** connects two real `TcpConnection` objects through a simulated link with
+  delay, a limited queue and packet loss. It runs on a simulated clock, so it is fast and repeatable.
+* **The end-to-end tests** build the four-machine network below from network namespaces, using the
+  `netcfg/` scripts, and run the client and server against curl, wget and Python's web server.
+
 ## Results
 
 Measured on 19 December 2026 in an Ubuntu 22.04 container, with the four machines below as network
@@ -60,18 +72,18 @@ row is one fixed loss pattern; random loss varies a lot with which packets are l
 | 5% random loss | 15.89 s |
 
 **Sharing a link with curl:** combined share of this client and server while the same number of curl
-downloads (Linux TCP, CUBIC) use the same link. 50% is an equal split. Two 20-second runs each.
+downloads (Linux TCP, CUBIC) use the same link. 50% is an equal split. Three 20-second runs each.
 
-| Link | Queue | Connections of each kind | Share, run 1 | Share, run 2 |
-|---|---|---|---|---|
-| 10 Mbit/s | 50 ms | 1 | 45% | 53% |
-| 10 Mbit/s | 50 ms | 2 | 48% | 53% |
-| 10 Mbit/s | 50 ms | 4 | 52% | 49% |
-| 20 Mbit/s | 50 ms | 1 | 36% | 47% |
-| 20 Mbit/s | 50 ms | 2 | 50% | 42% |
-| 20 Mbit/s | 50 ms | 4 | 48% | 56% |
-| 20 Mbit/s | 20 ms | 1 | 49% | 41% |
-| 50 Mbit/s | 50 ms | 2 | 31% | 37% |
+| Link | Queue | Connections of each kind | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|---|---|
+| 10 Mbit/s | 50 ms | 1 | 45% | 53% | 38% |
+| 10 Mbit/s | 50 ms | 2 | 48% | 53% | 56% |
+| 10 Mbit/s | 50 ms | 4 | 52% | 49% | 49% |
+| 20 Mbit/s | 50 ms | 1 | 36% | 47% | 40% |
+| 20 Mbit/s | 50 ms | 2 | 50% | 42% | 51% |
+| 20 Mbit/s | 50 ms | 4 | 48% | 56% | 52% |
+| 20 Mbit/s | 20 ms | 1 | 49% | 41% | 42% |
+| 50 Mbit/s | 50 ms | 2 | 31% | 37% | 36% |
 
 The share drops on the 50 Mbit/s link because, without window scaling, each connection is limited
 to 64 KB per round trip.
@@ -93,3 +105,4 @@ paths. Each script takes that machine's interface names as arguments.
 | `src/source/url.cpp`, `http_response_parser.cpp` | Client-side HTTP parsing |
 | `src/source/http_request_handler.cpp` | Server-side HTTP: request parsing, path mapping, response headers |
 | `src/source/main_client.cpp`, `main_server.cpp` | Command line and network loops |
+| `tests/` | Unit tests, TCP simulation and end-to-end tests |

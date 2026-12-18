@@ -13,5 +13,7 @@
 
 .DS_Store
 
-# Kept local
-/tests/
+# Test output
+/tests/unit_tests
+/tests/tcp_simulation
+/tests/results/
