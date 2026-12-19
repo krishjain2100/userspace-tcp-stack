@@ -89,6 +89,8 @@ downloads (Linux TCP, CUBIC) use the same link. 50% is an equal split. Three 20-
 The share drops on the 50 Mbit/s link because, without window scaling, each connection is limited
 to 64 KB per round trip.
 
+Measured with GRO and GSO off. With both on, the average share falls from 46% to 39%.
+
 ## Test network
 
 `netcfg/` configures four VMs (client, r1, r2, server) where requests and replies take different
