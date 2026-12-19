@@ -84,6 +84,14 @@ test_client() {
     check_our_client "client: body ends at close" $PYTHON_SPECIAL/close
     check_our_client "client: 100 Continue first" $PYTHON_SPECIAL/continue
 
+    # Linux may merge packets before we see them
+    on server ethtool -K lan_c tso on gso on >/dev/null 2>&1
+    on client ethtool -K link_d gro on >/dev/null 2>&1
+    check "client: GRO is on" "$(on client ethtool -k link_d | awk '/^generic-receive-offload/ { print $2 }')" on
+    check_our_client "client: merged packets" $PYTHON_FILES/big.bin
+    on client ethtool -K link_d gro off >/dev/null 2>&1
+    on server ethtool -K lan_c tso off gso off >/dev/null 2>&1
+
     our_client $PYTHON_FILES/missing -o $OUT
     check "client: 404 exit code" $? 1
     our_client $PYTHON_SPECIAL/truncated -o $OUT

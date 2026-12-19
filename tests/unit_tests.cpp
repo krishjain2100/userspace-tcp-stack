@@ -200,6 +200,11 @@ static void test_segment() {
         corrupt[i] ^= 1;
         CHECK(read_segment(corrupt.data(), corrupt.size(), s) && !checksums_valid(s));
     }
+    auto merged = make_packet(FLAG_ACK, {}, "merged by GRO"); // 10.0.0.1 + 10.0.0.2 + protocol + length
+    reinterpret_cast<tcp_header*>(merged.data() + 20)->check = htons(0x0A00 + 1 + 0x0A00 + 2 + 6 + 33);
+    CHECK(read_segment(merged.data(), merged.size(), s) && checksums_valid(s));
+    merged[37] ^= 1;
+    CHECK(read_segment(merged.data(), merged.size(), s) && !checksums_valid(s));
     CHECK(!read_segment(packet.data(), 42, s));          // truncated
     for (uint8_t offset : {0x40, 0xF0}) {                // header too short / too long
         auto bad = packet;

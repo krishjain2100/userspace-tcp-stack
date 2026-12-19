@@ -56,9 +56,10 @@ Client exit codes: `0` complete 2xx response, `1` complete response with another
 Measured on 19 December 2026 in an Ubuntu 22.04 container, with the four machines below as network
 namespaces on one computer.
 
-**Correctness:** 114 unit checks, 32 TCP simulation checks and 46 end-to-end checks pass. The
+**Correctness:** 116 unit checks, 32 TCP simulation checks and 49 end-to-end checks pass. The
 end-to-end checks use real raw sockets against curl, wget and Python's web server, and include
-1 MB downloads that arrive intact with 2% packet loss in each direction plus reordering.
+1 MB downloads that arrive intact with 2% packet loss in each direction plus reordering. Downloads
+of up to 5 MB were also checked across four separate QEMU virtual machines.
 
 **Loss recovery:** time to send 1 MB over a simulated 10 Mbit/s link with a 20 ms round trip. Each
 row is one fixed loss pattern; random loss varies a lot with which packets are lost.
@@ -76,14 +77,14 @@ downloads (Linux TCP, CUBIC) use the same link. 50% is an equal split. Three 20-
 
 | Link | Queue | Connections of each kind | Run 1 | Run 2 | Run 3 |
 |---|---|---|---|---|---|
-| 10 Mbit/s | 50 ms | 1 | 45% | 53% | 38% |
-| 10 Mbit/s | 50 ms | 2 | 48% | 53% | 56% |
-| 10 Mbit/s | 50 ms | 4 | 52% | 49% | 49% |
-| 20 Mbit/s | 50 ms | 1 | 36% | 47% | 40% |
-| 20 Mbit/s | 50 ms | 2 | 50% | 42% | 51% |
-| 20 Mbit/s | 50 ms | 4 | 48% | 56% | 52% |
-| 20 Mbit/s | 20 ms | 1 | 49% | 41% | 42% |
-| 50 Mbit/s | 50 ms | 2 | 31% | 37% | 36% |
+| 10 Mbit/s | 50 ms | 1 | 49% | 47% | 42% |
+| 10 Mbit/s | 50 ms | 2 | 55% | 51% | 46% |
+| 10 Mbit/s | 50 ms | 4 | 50% | 56% | 50% |
+| 20 Mbit/s | 50 ms | 1 | 44% | 44% | 35% |
+| 20 Mbit/s | 50 ms | 2 | 53% | 48% | 42% |
+| 20 Mbit/s | 50 ms | 4 | 56% | 50% | 55% |
+| 20 Mbit/s | 20 ms | 1 | 40% | 40% | 38% |
+| 50 Mbit/s | 50 ms | 2 | 37% | 38% | 37% |
 
 The share drops on the 50 Mbit/s link because, without window scaling, each connection is limited
 to 64 KB per round trip.

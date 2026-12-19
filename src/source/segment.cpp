@@ -35,14 +35,18 @@ int find_mss_option(const uint8_t* options, size_t length) {
 }
 }
 
-uint16_t tcp_checksum(uint32_t src_ip, uint32_t dest_ip, const void* tcp, size_t length) {
+static tcp_pseudo_header make_pseudo_header(uint32_t src_ip, uint32_t dest_ip, size_t length) {
     tcp_pseudo_header pseudo;
     pseudo.saddr = src_ip;
     pseudo.daddr = dest_ip;
     pseudo.reserved = 0;
     pseudo.protocol = 6;
     pseudo.tcp_length = htons(static_cast<uint16_t>(length));
+    return pseudo;
+}
 
+uint16_t tcp_checksum(uint32_t src_ip, uint32_t dest_ip, const void* tcp, size_t length) {
+    const tcp_pseudo_header pseudo = make_pseudo_header(src_ip, dest_ip, length);
     std::vector<uint8_t> data(sizeof(pseudo) + length);
     std::memcpy(data.data(), &pseudo, sizeof(pseudo));
     std::memcpy(data.data() + sizeof(pseudo), tcp, length);
@@ -79,7 +83,12 @@ bool read_segment(const uint8_t* packet, size_t length, Segment& segment) {
 }
 
 bool checksums_valid(const Segment& segment) {
+    const uint32_t src = segment.ip->saddr, dest = segment.ip->daddr;
     const size_t tcp_total = tcp_header_length(segment.tcp) + segment.payload_len;
-    return calculate_checksum(segment.ip, ip_header_length(segment.ip)) == 0 &&
-           tcp_checksum(segment.ip->saddr, segment.ip->daddr, segment.tcp, tcp_total) == 0;
+    if (calculate_checksum(segment.ip, ip_header_length(segment.ip)) != 0) return false;
+    if (tcp_checksum(src, dest, segment.tcp, tcp_total) == 0) return true;
+
+    // when Linux merges packets (GRO) it leaves only the pseudo-header sum here
+    const tcp_pseudo_header pseudo = make_pseudo_header(src, dest, tcp_total);
+    return segment.tcp->check == static_cast<uint16_t>(~calculate_checksum(&pseudo, sizeof(pseudo)));
 }
